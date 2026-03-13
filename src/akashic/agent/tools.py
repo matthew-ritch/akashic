@@ -175,19 +175,7 @@ class BrowserTools:
                 "required": ["summary"],
             },
         },
-        {
-            "name": "dismiss_overlays",
-            "description": (
-                "Remove INVISIBLE browser-extension overlays (Grammarly, Loom widget, "
-                "ad blockers) that block clicks. Only use this for extension-injected "
-                "elements — NEVER for app modals, dialogs, or banners that contain "
-                "readable content. For those, read their content and click their buttons."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {},
-            },
-        },
+
         {
             "name": "curl",
             "description": (
@@ -250,7 +238,7 @@ class BrowserTools:
             "screenshot": self._screenshot,
             "press_key": self._press_key,
             "done": self._done,
-            "dismiss_overlays": self._dismiss_overlays,
+
             "curl": self._curl,
             "shell": self._shell,
         }.get(tool_name)
@@ -308,8 +296,9 @@ class BrowserTools:
 
     async def _click(self, inp: dict) -> dict:
         text = inp["text"]
-        try:
-            # Try role-based first, then text-based
+
+        async def _resolve_locator(text: str):
+            """Find a unique locator or raise with details about ambiguity."""
             locator = self._page.get_by_role("link", name=text)
             if await locator.count() == 0:
                 locator = self._page.get_by_role("button", name=text)
@@ -318,9 +307,34 @@ class BrowserTools:
 
             count = await locator.count()
             if count == 0:
-                return {"type": "text", "text": f"No element found with text: '{text}'. Check the interactive elements list for exact text."}
+                return None, f"No element found with text: '{text}'. Check the interactive elements list for exact text."
+            if count > 1:
+                # Gather the visible text and href of each match to help the agent pick
+                previews = []
+                for i in range(min(count, 5)):
+                    try:
+                        el = locator.nth(i)
+                        el_text = await el.inner_text(timeout=2000)
+                        el_text = el_text.strip().replace("\n", " ")[:80]
+                        href = await el.get_attribute("href", timeout=1000) or ""
+                        if href:
+                            previews.append(f"  {i+1}. \"{el_text}\" → {href}")
+                        else:
+                            previews.append(f"  {i+1}. \"{el_text}\"")
+                    except Exception:
+                        previews.append(f"  {i+1}. (could not read text)")
+                msg = (
+                    f"Ambiguous: '{text}' matched {count} elements. "
+                    f"Use more specific text or navigate() to a URL. Matches:\n" + "\n".join(previews)
+                )
+                return None, msg
+            return locator, None
 
-            match_note = f" (matched {count} elements, clicked first)" if count > 1 else ""
+        try:
+            locator, err = await _resolve_locator(text)
+            if err:
+                return {"type": "text", "text": err}
+
             url_before = self._page.url
 
             # Watch for a popup/new tab before clicking
@@ -337,7 +351,7 @@ class BrowserTools:
             self._last_page_text = text_after
             context = await self._get_page_context()
             parts = [
-                f"Clicked: {text}{match_note} (opened new tab)",
+                f"Clicked: {text} (opened new tab)",
                 f"Now at: {self._page.url}\nTitle: {await self._page.title()}",
             ]
             if diff:
@@ -349,17 +363,9 @@ class BrowserTools:
             pass
 
         try:
-            locator = self._page.get_by_role("link", name=text)
-            if await locator.count() == 0:
-                locator = self._page.get_by_role("button", name=text)
-            if await locator.count() == 0:
-                locator = self._page.get_by_text(text, exact=False)
-
-            count = await locator.count()
-            if count == 0:
-                return {"type": "text", "text": f"No element found with text: '{text}'. Check the interactive elements list for exact text."}
-
-            match_note = f" (matched {count} elements, clicked first)" if count > 1 else ""
+            locator, err = await _resolve_locator(text)
+            if err:
+                return {"type": "text", "text": err}
 
             # Snapshot state before click
             url_before = self._page.url
@@ -391,7 +397,7 @@ class BrowserTools:
 
         context = await self._get_page_context()
         parts = [
-            f"Clicked: {text}{match_note}{note}",
+            f"Clicked: {text}{note}",
             f"Now at: {self._page.url}\nTitle: {await self._page.title()}",
         ]
         if diff:
@@ -440,67 +446,33 @@ class BrowserTools:
                 const rect = el.getBoundingClientRect();
                 return rect.width > 0 && rect.height > 0;
             }
-            // Only detect true ARIA modals — not sidebars, drawers, etc.
-            const modalRoot = document.querySelector(
-                '[role="dialog"]:not([hidden]), [role="alertdialog"]:not([hidden]), ' +
-                'dialog[open], [aria-modal="true"]'
-            ) || null;
-            const hasModal = modalRoot && isVisible(modalRoot);
-
-            function collect(root, inModal) {
-                const results = [];
-                root.querySelectorAll('a[href]').forEach(el => {
-                    if (!isVisible(el)) return;
-                    const text = el.innerText.trim().substring(0, 80);
-                    if (text) results.push({type: 'link', text, href: el.href, inModal});
-                });
-                root.querySelectorAll('button, [role="button"], input[type="submit"]').forEach(el => {
-                    if (!isVisible(el)) return;
-                    const text = (el.innerText || el.value || '').trim().substring(0, 80);
-                    if (text) results.push({type: 'button', text, inModal});
-                });
-                root.querySelectorAll('input:not([type="hidden"]):not([type="submit"]), textarea, select').forEach(el => {
-                    if (!isVisible(el)) return;
-                    const label = el.placeholder || el.name || el.type || '';
-                    results.push({type: 'input', label: label.substring(0, 80), inModal});
-                });
-                return results;
-            }
-
-            if (hasModal) {
-                const modalEls = collect(modalRoot, true);
-                const pageEls = collect(document.body, false)
-                    .filter(e => !modalRoot.contains(
-                        // re-find the element in the DOM to check containment
-                        [...document.querySelectorAll(
-                            e.type === 'link' ? 'a[href]' :
-                            e.type === 'button' ? 'button, [role="button"], input[type="submit"]' :
-                            'input:not([type="hidden"]):not([type="submit"]), textarea, select'
-                        )].find(dom => {
-                            if (e.type === 'link') return dom.innerText.trim().substring(0, 80) === e.text;
-                            if (e.type === 'button') return (dom.innerText || dom.value || '').trim().substring(0, 80) === e.text;
-                            return (dom.placeholder || dom.name || dom.type || '').substring(0, 80) === e.label;
-                        }) || document.body
-                    ));
-                return [...modalEls.slice(0, 30), ...pageEls.slice(0, 20)];
-            }
-            return collect(document.body, false).slice(0, 50);
+            const results = [];
+            document.querySelectorAll('a[href]').forEach(el => {
+                if (!isVisible(el)) return;
+                const text = el.innerText.trim().substring(0, 80);
+                if (text) results.push({type: 'link', text, href: el.href});
+            });
+            document.querySelectorAll('button, [role="button"], input[type="submit"]').forEach(el => {
+                if (!isVisible(el)) return;
+                const text = (el.innerText || el.value || '').trim().substring(0, 80);
+                if (text) results.push({type: 'button', text});
+            });
+            document.querySelectorAll('input:not([type="hidden"]):not([type="submit"]), textarea, select').forEach(el => {
+                if (!isVisible(el)) return;
+                const label = el.placeholder || el.name || el.type || '';
+                results.push({type: 'input', label: label.substring(0, 80)});
+            });
+            return results.slice(0, 50);
         }""")
 
         lines = []
-        has_modal_elements = any(el.get("inModal") for el in elements)
-        if has_modal_elements:
-            lines.append("⚠️  MODAL/OVERLAY IS OPEN — interact with these elements first:")
         for el in elements:
-            prefix = "  [MODAL] " if el.get("inModal") else "  "
-            if has_modal_elements and not el.get("inModal") and lines and lines[-1] != "── Page elements behind overlay: ──":
-                lines.append("── Page elements behind overlay: ──")
             if el["type"] == "link":
-                lines.append(f"{prefix}[link] {el['text']}")
+                lines.append(f"  [link] {el['text']}")
             elif el["type"] == "button":
-                lines.append(f"{prefix}[button] {el['text']}")
+                lines.append(f"  [button] {el['text']}")
             elif el["type"] == "input":
-                lines.append(f"{prefix}[input] {el['label']}")
+                lines.append(f"  [input] {el['label']}")
 
         return {
             "type": "text",
@@ -612,34 +584,6 @@ class BrowserTools:
     async def _done(self, inp: dict) -> dict:
         return {"type": "text", "text": f"Exploration complete. {inp.get('summary', '')}"}
 
-    async def _dismiss_overlays(self, _inp: dict) -> dict:
-        """Remove extension-injected shadow-DOM overlays and any visible modals."""
-        try:
-            result = await self._page.evaluate("""() => {
-                let removed = 0;
-                document.querySelectorAll('body > *').forEach(el => {
-                    const tag = el.tagName.toLowerCase();
-                    if (tag.includes('-') && el.shadowRoot) {
-                        el.remove();
-                        removed++;
-                    }
-                });
-                const highZ = document.querySelectorAll('body > div, body > aside, body > section');
-                highZ.forEach(el => {
-                    const style = window.getComputedStyle(el);
-                    const z = parseInt(style.zIndex, 10);
-                    if (z > 9000 && style.position === 'fixed') {
-                        el.remove();
-                        removed++;
-                    }
-                });
-                return removed;
-            }""")
-        except Exception:
-            result = 0
-        if result:
-            return {"type": "text", "text": f"Removed {result} overlay element(s). Try your action again."}
-        return {"type": "text", "text": "No extension overlays found. Try press_key('Escape') to close modals."}
 
     async def _safe_page_name(self) -> str:
         title = await self._page.title()

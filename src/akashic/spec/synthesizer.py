@@ -82,6 +82,28 @@ Example: "Like having a dashboard that quietly surfaces what needs attention wit
 Example: "Does not feel like a blank canvas (Google Docs) — every page has structure pre-applied."
 - **flags**: Emotional mismatches, anxiety-inducing patterns
 
+## Citations
+Every factual claim MUST have inline citation markers referencing your evidence. Use \
+academic-style markers like [1], [2] etc. within string values wherever you make a claim.
+
+Include a top-level `sources` array in the JSON. Each source is an object with:
+- `detail`: A brief evidence excerpt — what you observed (1 sentence)
+- `url`: The page URL where you observed it (if known)
+
+Sources are numbered starting at 1. The first item in the array is [1], second is [2], etc.
+
+Example:
+```
+"jtbd": "Minimize the time it takes to find relevant documentation [1][2]",
+"sources": [
+  {{"detail": "Homepage hero text says 'Find answers instantly'", "url": "https://example.com"}},
+  {{"detail": "Search bar is the largest element above the fold", "url": "https://example.com"}}
+]
+```
+
+Aim for 15-30 sources total. Cite generously — every non-trivial claim should have at least one source. \
+Multiple claims can share the same source number.
+
 ## Rules
 - Every observation must be grounded in something you actually saw during exploration.
 - Use the `flags` field in each section for ⚠ warnings about misalignment, confusion, or gaps.
@@ -213,11 +235,58 @@ matching the schema. Remember: report only what the UI actually communicates, no
 
 def _normalize_spec_data(data: dict) -> None:
     """Fix common LLM field-naming drift so Pydantic validation succeeds."""
+
+    # Re-nest flat keys: LLM sometimes returns keys like "jtbd", "role" at the
+    # top level instead of nesting under "product_identity", "target_user", etc.
+    _SECTION_KEYS = {
+        "product_identity": {"jtbd", "description", "anti_goals"},
+        "target_user": {
+            "role", "work_context", "tech_level", "domain",
+            "reading_level", "terms_recognized", "terms_present",
+        },
+        "value_hierarchy": {
+            "value_prop", "per_page", "feature_stack", "color_semantics",
+        },
+        "workflows": {"journeys", "cog_walkthrough", "friction_map"},
+        "onboarding": {
+            "first_minute", "time_to_value", "time_to_value_clicks", "assessment",
+        },
+        "emotional_register": {
+            "primary_emotion", "feels_like", "does_not_feel_like",
+        },
+    }
+    # Detect flat layout: if any well-known leaf key is at the top level
+    all_leaf_keys = {k for keys in _SECTION_KEYS.values() for k in keys}
+    if all_leaf_keys & data.keys():
+        for section, keys in _SECTION_KEYS.items():
+            section_dict = data.setdefault(section, {})
+            if not isinstance(section_dict, dict):
+                section_dict = {}
+                data[section] = section_dict
+            for key in keys:
+                if key in data:
+                    section_dict.setdefault(key, data.pop(key))
+        # Distribute flags groups to their sections in order.
+        # _merge_duplicate_keys stores each "flags" array as a separate
+        # entry so we can assign them 1:1 to sections by position.
+        flags_groups = data.pop("_flags_groups", [])
+        sections = list(_SECTION_KEYS.keys())
+        for i, group in enumerate(flags_groups):
+            if i < len(sections):
+                data.setdefault(sections[i], {}).setdefault("flags", group)
+        # If a single "flags" key survived (non-list or already-nested input)
+        if "flags" in data and isinstance(data["flags"], list):
+            data.setdefault("product_identity", {}).setdefault("flags", data.pop("flags"))
+
     # feature_stack: LLM sometimes uses "name" instead of "feature"
     vh = data.get("value_hierarchy", {})
     for entry in vh.get("feature_stack", []):
         if "name" in entry and "feature" not in entry:
             entry["feature"] = entry.pop("name")
+
+    # color_semantics: LLM sometimes returns a string instead of dict
+    if not isinstance(vh.get("color_semantics", {}), dict):
+        vh["color_semantics"] = {}
 
     # friction_map: LLM sometimes returns a list of {step, friction} instead of dict
     wf = data.get("workflows", {})
@@ -239,6 +308,16 @@ def _normalize_spec_data(data: dict) -> None:
             elif isinstance(steps, dict):
                 flat.append(steps)
         wf["cog_walkthrough"] = flat
+
+    # sources: LLM may use "quote"/"excerpt"/"evidence" instead of "detail"
+    sources = data.get("sources")
+    if isinstance(sources, list):
+        for entry in sources:
+            if isinstance(entry, dict) and "detail" not in entry:
+                for alt in ("quote", "excerpt", "evidence", "description", "text"):
+                    if alt in entry:
+                        entry["detail"] = entry.pop(alt)
+                        break
 
 
 def _extract_json(text: str) -> dict | None:
@@ -270,6 +349,24 @@ def _extract_json(text: str) -> dict | None:
 
     candidate = text[start : end + 1]
     try:
-        return json.loads(candidate)
+        return json.loads(candidate, object_pairs_hook=_merge_duplicate_keys)
     except json.JSONDecodeError:
         return None
+
+
+def _merge_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+    """JSON object_pairs_hook that keeps duplicate "flags" arrays separate.
+
+    When the LLM returns flat JSON with one "flags" per section, standard
+    json.loads keeps only the last value. This hook stores each flags array
+    as a separate entry in a list under "_flags_groups" so they can be
+    distributed to the correct sections later. Non-list duplicates keep
+    the last value (standard JSON behavior).
+    """
+    result: dict = {}
+    for key, value in pairs:
+        if key == "flags" and isinstance(value, list):
+            result.setdefault("_flags_groups", []).append(value)
+            continue
+        result[key] = value
+    return result

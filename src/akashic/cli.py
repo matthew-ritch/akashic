@@ -40,7 +40,7 @@ def _validate_url(url: str) -> str:
 
 @app.command()
 def scan(
-    url: str = typer.Argument(..., help="URL of the web app to scan"),
+    url: Optional[str] = typer.Argument(None, help="URL of the web app to scan"),
     persona: str = typer.Option(
         "target",
         "--persona", "-p",
@@ -82,6 +82,10 @@ def scan(
     if resume:
         _resume_synthesis(resume, port=port, no_report=no_report)
         return
+
+    if not url:
+        console.print("[red]Error:[/red] URL is required (or use --resume).")
+        raise typer.Exit(1)
 
     url = _validate_url(url)
 
@@ -222,14 +226,24 @@ async def _run_synthesis_only(
     if meta_file.exists():
         meta = ScanMeta.model_validate_json(meta_file.read_text())
     else:
-        # Build minimal meta from config
+        # Build meta from config + exploration log
         from datetime import datetime, timezone
+        from akashic.models import ExplorationLog
+        total_steps = 0
+        screenshots_taken = 0
+        log_file = scan_dir / "exploration_log.json"
+        if log_file.exists():
+            log = ExplorationLog.model_validate_json(log_file.read_text())
+            total_steps = log.total_steps
+            screenshots_taken = log.screenshots_taken
         meta = ScanMeta(
-            timestamp=datetime.now(timezone.utc).isoformat(),
+            timestamp=scan_dir.name.split("_")[0],
             target_url=config.target_url,
             persona=config.persona,
             persona_description=config.persona_description,
             model=config.llm_model,
+            total_steps=total_steps,
+            screenshots_taken=screenshots_taken,
             scan_dir=str(scan_dir),
         )
 
@@ -253,24 +267,16 @@ async def _run_synthesis_only(
 
 
 async def _run_scan(config: ScanConfig, scan_dir: Path) -> dict:
-    """Run the full scan pipeline: recon → explore → synthesize."""
-    from akashic.scanner.recon import run_recon
+    """Run the full scan pipeline: auth → recon → explore → synthesize."""
     from akashic.agent.explorer import run_exploration
     from akashic.spec.synthesizer import synthesize_spec
     from akashic.models import ScanMeta
 
-    # Phase 1: curl reconnaissance
-    console.print("  ├─ [dim]recon: fetching page structure[/dim]")
-    site_map = await run_recon(config.target_url, verbose=config.verbose)
+    # Phase 1+2: browser launch, auth, recon (post-auth), then exploration
+    console.print("  ├─ [dim]agent: launching browser (auth → recon → explore)[/dim]")
 
-    route_count = len(site_map.pages)
-    console.print(f"  ├─ [dim]recon: {route_count} routes found[/dim]")
-
-    # Save site map
-    (scan_dir / "site_map.json").write_text(site_map.model_dump_json(indent=2))
-
-    # Phase 2: agentic browser exploration
-    console.print("  ├─ [dim]agent: launching browser exploration[/dim]")
+    def _on_recon(route_count: int) -> None:
+        console.print(f"  ├─ [dim]recon: {route_count} routes found (post-auth)[/dim]")
 
     def _on_step(step: int, max_steps: int, tool_name: str, target: str) -> None:
         label = f"{tool_name}({target[:60]}" + (")" if len(target) <= 60 else "…)")
@@ -283,12 +289,12 @@ async def _run_scan(config: ScanConfig, scan_dir: Path) -> dict:
             if line:
                 console.print(f"  │  [italic dim]{line[:120]}{'...' if len(line) > 120 else ''}[/italic dim]")
 
-    exploration_log, exploration_transcript = await run_exploration(
+    exploration_log, exploration_transcript, site_map = await run_exploration(
         config=config,
-        site_map=site_map,
         screenshots_dir=scan_dir / "screenshots",
         on_step=_on_step,
         on_text=_on_text,
+        on_recon=_on_recon,
         scan_dir=scan_dir,
     )
 
@@ -335,6 +341,7 @@ async def _run_scan(config: ScanConfig, scan_dir: Path) -> dict:
     html = render_html_report(implicit_spec, meta)
     (scan_dir / "report.html").write_text(html)
 
+    route_count = len(site_map.pages)
     console.print(f"  └─ [dim]done · {route_count} pages · {exploration_log.total_steps} actions[/dim]")
 
     return {

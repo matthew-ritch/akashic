@@ -124,6 +124,11 @@ class EmotionalRegister(BaseModel):
     flags: list[str] = []
 
 
+class Source(BaseModel):
+    detail: str  # brief evidence excerpt
+    url: str = ""  # page URL where observed
+
+
 class ImplicitSpec(BaseModel):
     product_identity: ProductIdentity = ProductIdentity()
     target_user: TargetUser = TargetUser()
@@ -131,6 +136,7 @@ class ImplicitSpec(BaseModel):
     workflows: Workflows = Workflows()
     onboarding: Onboarding = Onboarding()
     emotional_register: EmotionalRegister = EmotionalRegister()
+    sources: list[Source] = []
 
 
 # ── scan result metadata ──

@@ -40,8 +40,12 @@ EXPLORATION STRATEGY:
 - Visit at least 5 distinct pages/sections before calling done().
 - Cover these areas: primary navigation items, a core workflow (create something),
   settings or account, any onboarding or help content, and at least one secondary feature.
-- If sidebar/nav has items you haven't visited, go there before finishing.
+- BREADTH FIRST: After exploring 2-3 areas, pause and check — what sidebar/nav
+  items have you NOT visited yet? Prioritize unvisited sections over going deeper
+  into an area you've already explored. Aim for 5+ distinct sections before any
+  deep dives.
 - Don't spend more than 5 actions on a single page unless it has deep interactive flows.
+  If a page is eating actions on failed clicks, move on to another section.
 
 As you explore, narrate your observations after each action:
 - What does this page seem to be for?
@@ -84,25 +88,34 @@ MEDIA / RECORDER FLOWS:
 - Do not leave a recording running for more than a few seconds.
 
 CLICK TIPS:
-- click() matches by visible text. If a click fails or hits the wrong element,
-  the text you provided may be ambiguous (e.g. matching an icon, checkbox label,
-  or unrelated element). Look at the interactive elements list for the EXACT text
-  of the element you want, and try again with a more specific string.
-- If you see "matched N elements" in a click result, your text was too broad.
-  Use more specific text from the elements list.
-- If clicking produces an unexpected result, do NOT assume an overlay is blocking
-  you. Read the DOM diff and page content — you probably clicked the wrong element.
+- click() matches by visible text. If it fails or hits the wrong element,
+  the text was ambiguous. The error shows what matched — use more specific text.
+- Recovery ladder for failed clicks:
+  1. First failure: read the matches shown in the error and retry with more
+     specific text that uniquely identifies one match.
+  2. Second failure on the same target: use navigate() with a direct URL from
+     the site map, the interactive elements list, or an href shown in the
+     error message. Do NOT try click() a third time for the same target.
+- After "No element found", always check the interactive elements list already
+  provided — it has the exact text and hrefs. Do NOT guess button text from
+  your narration.
+- If clicking produces an unexpected result, you clicked the wrong element.
+  Read the DOM diff and page content to understand what happened.
+- NEVER say "overlay" or "overlay issue" — there are no overlays. Click problems
+  are always text ambiguity.
+
+NAVIGATION TIPS:
+- NEVER navigate to the bare root domain (e.g. "https://example.com/") to get
+  "back to home". Root URLs often redirect to a marketing site or login page,
+  which will lose your authenticated session and workspace context.
+- To go back to the home/dashboard, click the "Home" link or sidebar item instead,
+  or use a specific workspace URL you've seen before.
 
 MODALS AND DIALOGS:
-- Modals and dialogs are VALUABLE product signals — onboarding flows, upsells,
-  feature announcements. Do NOT dismiss them reflexively.
-- When a click opens a modal, the DOM diff will show the new content. Elements
-  inside the modal are tagged [MODAL] in the interactive elements list.
-  READ the content, NARRATE what it communicates, then interact with its buttons.
-- Only press Escape to close a modal AFTER you have documented its content
+- If a click opens a dialog (the DOM diff will show new content appearing),
+  read the content, narrate what it communicates, then interact with its buttons.
+- Only press Escape to close a dialog AFTER you have documented its content
   and there is no productive button to click.
-- dismiss_overlays() is ONLY for invisible browser-extension artifacts (Grammarly,
-  Loom widget, etc.). NEVER use it on app UI.
 - Cookie banners: accept and note the wording, then continue.
 
 SAFETY:
@@ -125,21 +138,25 @@ WHEN TO FINISH:
 
 async def run_exploration(
     config: ScanConfig,
-    site_map: SiteMap,
     screenshots_dir: Path,
     on_step: Callable[[int, int, str, str], None] | None = None,
     on_text: Callable[[str], None] | None = None,
+    on_recon: Callable[[int], None] | None = None,
     scan_dir: Path | None = None,
-) -> tuple[ExplorationLog, str]:
+) -> tuple[ExplorationLog, str, SiteMap]:
     """
     Run the agentic browser exploration.
 
+    Handles auth, then runs HTTP recon using the browser's session cookies
+    (so the crawl sees the authenticated app, not the marketing site),
+    then launches the LLM-driven exploration.
+
     on_step(step, max_steps, tool_name, target) is called after each tool execution.
     on_text(text) is called whenever the agent narrates an observation.
+    on_recon(route_count) is called after recon finishes.
     scan_dir, if provided, receives incremental transcript + log flushes after each turn.
 
-    Returns the exploration log and the full transcript text
-    for use in spec synthesis.
+    Returns (exploration_log, transcript, site_map).
     """
     llm = create_llm_client(
         api_key=config.llm_api_key,
@@ -221,6 +238,22 @@ async def run_exploration(
         # After manual auth the page URL may have changed (e.g. redirected
         # to a dashboard).  Capture wherever you actually are now.
         current_url = page.url
+
+        # --- Recon (post-auth) ---
+        # Run HTTP recon using the browser's session cookies so the crawl
+        # sees the authenticated app, not the marketing/login page.
+        from akashic.scanner.recon import run_recon
+        browser_cookies = await context.cookies()
+        site_map = await run_recon(
+            current_url,
+            cookies=browser_cookies,
+            verbose=config.verbose,
+        )
+        if on_recon:
+            on_recon(len(site_map.pages))
+        # Persist site map
+        if scan_dir:
+            (scan_dir / "site_map.json").write_text(site_map.model_dump_json(indent=2))
 
         # Allow both the original target domain and wherever redirects landed
         allowed_domains = {target_domain}
@@ -337,7 +370,7 @@ async def run_exploration(
                         await browser.close()
                     else:
                         await context.close()
-                    return exploration_log, transcript
+                    return exploration_log, transcript, site_map
 
                 # Print step BEFORE executing — so the user sees what's about to happen
                 target_str = (
@@ -420,7 +453,7 @@ async def run_exploration(
         else:
             await context.close()
 
-    return exploration_log, transcript
+    return exploration_log, transcript, site_map
 
 
 async def _strip_extension_overlays(page: Page) -> None:

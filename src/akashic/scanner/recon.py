@@ -17,17 +17,29 @@ async def run_recon(
     max_depth: int = 2,
     timeout: float = 10.0,
     verbose: bool = False,
+    cookies: list[dict] | None = None,
 ) -> SiteMap:
-    """Crawl a site via HTTP and return structured metadata."""
+    """Crawl a site via HTTP and return structured metadata.
+
+    If *cookies* are provided (e.g. from a Playwright browser context),
+    they are forwarded to the HTTP client so that the crawl sees the
+    authenticated app rather than the marketing/login page.
+    """
     parsed_root = urlparse(root_url)
     base_domain = parsed_root.hostname
 
     site_map = SiteMap(root_url=root_url)
 
+    # Build httpx cookie jar from browser cookies when available
+    jar = httpx.Cookies()
+    for c in cookies or []:
+        jar.set(c["name"], c["value"], domain=c.get("domain", ""))
+
     # Try robots.txt and sitemap.xml
     async with httpx.AsyncClient(
         follow_redirects=True,
         timeout=timeout,
+        cookies=jar,
         headers={"User-Agent": "Akashic/0.1 (product alignment scanner)"},
     ) as client:
         site_map.robots_txt = await _fetch_text(client, urljoin(root_url, "/robots.txt"))

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from rich.console import Console
 from rich.text import Text
 
@@ -203,6 +205,68 @@ _HTML_TEMPLATE = """\
     border-top: 1px solid rgba(0,0,0,0.06);
   }}
 
+  /* Citations */
+  .cite {{
+    font-size: 11px;
+    line-height: 1;
+    vertical-align: super;
+    position: relative;
+  }}
+  .cite a {{
+    color: rgba(0, 0, 255, 0.6);
+    text-decoration: none;
+    cursor: pointer;
+  }}
+  .cite a:hover {{
+    color: rgba(0, 0, 255, 1);
+    text-decoration: underline;
+  }}
+  .cite-popup {{
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%);
+    background: #1a1a1a;
+    color: #e8e8e8;
+    font-size: 12.5px;
+    line-height: 1.45;
+    padding: 8px 12px;
+    border-radius: 6px;
+    max-width: 340px;
+    min-width: 180px;
+    width: max-content;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.22);
+    z-index: 1000;
+    pointer-events: none;
+    white-space: normal;
+  }}
+  .cite-popup::after {{
+    content: '';
+    position: absolute;
+    top: 100%;
+    left: 50%;
+    transform: translateX(-50%);
+    border: 5px solid transparent;
+    border-top-color: #1a1a1a;
+  }}
+  .sources {{
+    font-size: 13px;
+    opacity: 0.6;
+    max-width: 550px;
+  }}
+  .sources ol {{
+    margin: 0;
+    padding-left: 1.5em;
+  }}
+  .sources li {{
+    margin-bottom: 4px;
+    list-style: decimal;
+  }}
+  .sources .src-url {{
+    opacity: 0.6;
+    font-size: 12px;
+  }}
+
   /* Lists */
   .items li {{
     font-size: 15px;
@@ -390,11 +454,36 @@ _HTML_TEMPLATE = """\
     <div class="sec-content">{sec6_fields}</div>
   </section>
 
+  {sources_section}
+
   <div class="footer">
     <div class="footer-left">Akashic v0</div>
     <div class="footer-right">Implicit spec generated from blind navigation</div>
   </div>
 
+<script>
+(function() {{
+  let popup = null;
+  function show(a) {{
+    const detail = a.getAttribute('data-detail');
+    if (!detail) return;
+    popup = document.createElement('span');
+    popup.className = 'cite-popup';
+    popup.textContent = detail;
+    a.closest('.cite').appendChild(popup);
+  }}
+  function hide() {{
+    if (popup) {{ popup.remove(); popup = null; }}
+  }}
+  document.addEventListener('pointerenter', function(e) {{
+    const a = e.target.closest('.cite a');
+    if (a) show(a);
+  }}, true);
+  document.addEventListener('pointerleave', function(e) {{
+    if (e.target.closest('.cite a')) hide();
+  }}, true);
+}})();
+</script>
 </body>
 </html>"""
 
@@ -402,6 +491,27 @@ _HTML_TEMPLATE = """\
 def _html_escape(text: str) -> str:
     """Escape HTML special characters."""
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+_CITE_RE = re.compile(r"\[(\d+)\]")
+
+
+def _cite(text: str, sources: list | None = None) -> str:
+    """Convert [N] citation markers to superscript links with popover data."""
+    def _repl(m: re.Match) -> str:
+        n = int(m.group(1))
+        if sources and 1 <= n <= len(sources):
+            src = sources[n - 1]
+            detail_attr = _html_escape(src.detail).replace("'", "&#39;")
+            href = _html_escape(src.url) if src.url else f"#src-{n}"
+            target = ' target="_blank" rel="noopener"' if src.url else ''
+            return (
+                f'<sup class="cite">'
+                f'<a href="{href}"{target} data-detail=\'{detail_attr}\'>[{n}]</a>'
+                f'</sup>'
+            )
+        return f'<sup class="cite"><a href="#src-{n}">[{n}]</a></sup>'
+    return _CITE_RE.sub(_repl, text)
 
 
 def _html_field(label: str, value: str, note: str = "") -> str:
@@ -516,6 +626,28 @@ def render_html_report(spec: ImplicitSpec, meta: ScanMeta) -> str:
         sec6 += _html_field("Does Not Feel Like", _html_escape(spec.emotional_register.does_not_feel_like))
     sec6 += _html_flags(spec.emotional_register.flags)
 
+    # Apply citation markers [N] → superscript links with popover data
+    src_list = spec.sources or []
+    sec1, sec2, sec3, sec4, sec5, sec6 = (
+        _cite(s, src_list) for s in (sec1, sec2, sec3, sec4, sec5, sec6)
+    )
+
+    # Sources section
+    sources_html = ""
+    if spec.sources:
+        items = ""
+        for i, src in enumerate(spec.sources, 1):
+            detail = _html_escape(src.detail)
+            url_part = f' <span class="src-url">{_html_escape(src.url)}</span>' if src.url else ""
+            items += f'<li id="src-{i}">{detail}{url_part}</li>'
+        sources_html = (
+            '<hr class="divider">'
+            '<section class="section">'
+            '<div class="sec-label"><p class="title">Sources</p></div>'
+            f'<div class="sec-content"><div class="sources"><ol>{items}</ol></div></div>'
+            '</section>'
+        )
+
     return _HTML_TEMPLATE.format(
         target_host=_html_escape(host),
         target_url=_html_escape(meta.target_url),
@@ -529,4 +661,5 @@ def render_html_report(spec: ImplicitSpec, meta: ScanMeta) -> str:
         sec4_fields=sec4,
         sec5_fields=sec5,
         sec6_fields=sec6,
+        sources_section=sources_html,
     )

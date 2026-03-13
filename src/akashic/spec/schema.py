@@ -110,6 +110,17 @@ IMPLICIT_SPEC_SCHEMA = {
                 "flags": {"type": "array", "items": {"type": "string"}},
             },
         },
+        "sources": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "detail": {"type": "string"},
+                    "url": {"type": "string"},
+                },
+                "required": ["detail"],
+            },
+        },
     },
     "required": [
         "product_identity",
@@ -118,5 +129,6 @@ IMPLICIT_SPEC_SCHEMA = {
         "workflows",
         "onboarding",
         "emotional_register",
+        "sources",
     ],
 }
