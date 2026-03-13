@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import difflib
 import io
 import shlex
 from pathlib import Path
@@ -35,6 +36,7 @@ class BrowserTools:
         self._allowed_domains = {_base_domain(d) for d in allowed_domains}
         self._screenshot_count = 0
         self._debug = debug
+        self._last_page_text: str = ""  # for DOM diffing
         self._http_client = httpx.AsyncClient(
             follow_redirects=True,
             timeout=15.0,
@@ -293,12 +295,15 @@ class BrowserTools:
         if landed_host:
             self._allowed_domains.add(_base_domain(landed_host))
 
-        # Brief settle time for JS frameworks to render overlays
+        # Brief settle time for JS frameworks to render
         await self._page.wait_for_timeout(500)
-        overlay_info = await self._describe_dom_change()
+        text_after = await self._page.inner_text("body")
+        diff = self._dom_diff(self._last_page_text, text_after)
+        self._last_page_text = text_after
         result = f"Navigated to: {self._page.url}\nTitle: {await self._page.title()}"
-        if overlay_info:
-            result += f"\n\n⚠️  OVERLAY DETECTED after navigation:\n{overlay_info}"
+        if diff:
+            result += f"\n\n{diff}"
+        result += "\n\n" + await self._get_page_context()
         return {"type": "text", "text": result}
 
     async def _click(self, inp: dict) -> dict:
@@ -311,9 +316,11 @@ class BrowserTools:
             if await locator.count() == 0:
                 locator = self._page.get_by_text(text, exact=False)
 
-            if await locator.count() == 0:
-                return {"type": "text", "text": f"No element found with text: {text}"}
+            count = await locator.count()
+            if count == 0:
+                return {"type": "text", "text": f"No element found with text: '{text}'. Check the interactive elements list for exact text."}
 
+            match_note = f" (matched {count} elements, clicked first)" if count > 1 else ""
             url_before = self._page.url
 
             # Watch for a popup/new tab before clicking
@@ -325,13 +332,18 @@ class BrowserTools:
             await new_page.wait_for_load_state("domcontentloaded", timeout=10000)
             # Remap our page reference to the new tab
             self._page = new_page
-            return {
-                "type": "text",
-                "text": (
-                    f"Clicked: {text} (opened new tab)\n"
-                    f"Now at: {self._page.url}\nTitle: {await self._page.title()}"
-                ),
-            }
+            text_after = await self._page.inner_text("body")
+            diff = self._dom_diff(self._last_page_text, text_after)
+            self._last_page_text = text_after
+            context = await self._get_page_context()
+            parts = [
+                f"Clicked: {text}{match_note} (opened new tab)",
+                f"Now at: {self._page.url}\nTitle: {await self._page.title()}",
+            ]
+            if diff:
+                parts.append(diff)
+            parts.append(context)
+            return {"type": "text", "text": "\n\n".join(parts)}
         except Exception:
             # No new tab — normal same-tab navigation
             pass
@@ -343,12 +355,14 @@ class BrowserTools:
             if await locator.count() == 0:
                 locator = self._page.get_by_text(text, exact=False)
 
-            if await locator.count() == 0:
-                return {"type": "text", "text": f"No element found with text: {text}"}
+            count = await locator.count()
+            if count == 0:
+                return {"type": "text", "text": f"No element found with text: '{text}'. Check the interactive elements list for exact text."}
+
+            match_note = f" (matched {count} elements, clicked first)" if count > 1 else ""
 
             # Snapshot state before click
             url_before = self._page.url
-            text_before = await self._page.inner_text("body")
 
             await locator.first.click(timeout=5000)
 
@@ -363,44 +377,27 @@ class BrowserTools:
 
             url_after = self._page.url
             text_after = await self._page.inner_text("body")
+            diff = self._dom_diff(self._last_page_text, text_after)
+            self._last_page_text = text_after
 
             if url_after != url_before:
                 note = ""
-                # Still check for overlays on the new page
-                dom_change = await self._describe_dom_change()
-                suffix = f"\n\n{dom_change}" if dom_change else ""
+            elif diff:
+                note = " (page content changed)"
             else:
-                # Detect what changed — compare text snapshots
-                dom_change = await self._describe_dom_change()
-                if dom_change:
-                    note = " (overlay/modal appeared)"
-                    suffix = f"\n\n{dom_change}"
-                elif text_before != text_after:
-                    note = " (page content changed)"
-                    # Show what text was added (new lines not in old text)
-                    old_lines = set(text_before.strip().splitlines())
-                    new_lines = [l for l in text_after.strip().splitlines() if l.strip() and l not in old_lines]
-                    if new_lines:
-                        diff_preview = "\n".join(new_lines[:30])
-                        suffix = f"\n\nNew content appeared:\n{diff_preview}"
-                    else:
-                        # Content was removed (section collapsed)
-                        removed_lines = [l for l in text_before.strip().splitlines() if l.strip() and l not in set(text_after.strip().splitlines())]
-                        if removed_lines:
-                            diff_preview = "\n".join(removed_lines[:20])
-                            suffix = f"\n\nContent collapsed/removed:\n{diff_preview}"
-                        else:
-                            suffix = f"\n\nPage content after click:\n{text_after.strip()[:600]}"
-                else:
-                    note = " (URL unchanged — JS interaction)"
-                    suffix = "\n\nNo visible DOM change detected."
+                note = " (no visible change)"
         except Exception as e:
             return {"type": "text", "text": f"Click failed: {e}"}
 
-        return {
-            "type": "text",
-            "text": f"Clicked: {text}{note}\nNow at: {self._page.url}\nTitle: {await self._page.title()}{suffix}",
-        }
+        context = await self._get_page_context()
+        parts = [
+            f"Clicked: {text}{match_note}{note}",
+            f"Now at: {self._page.url}\nTitle: {await self._page.title()}",
+        ]
+        if diff:
+            parts.append(diff)
+        parts.append(context)
+        return {"type": "text", "text": "\n\n".join(parts)}
 
     async def _type_text(self, inp: dict) -> dict:
         field = inp["field"]
@@ -422,26 +419,16 @@ class BrowserTools:
         return {"type": "text", "text": f"Typed into {field}"}
 
     async def _extract_text(self, _inp: dict) -> dict:
-        # Check for visible modals/overlays first
-        overlay_info = await self._describe_dom_change()
-
         text = await self._page.inner_text("body")
+        self._last_page_text = text
         # Truncate to avoid blowing context
         if len(text) > 4000:
             text = text[:4000] + "\n... [truncated]"
         url = self._page.url
         title = await self._page.title()
-
-        header = f"URL: {url}\nTitle: {title}"
-        if overlay_info:
-            header += (
-                f"\n\n⚠️  ACTIVE OVERLAY DETECTED — interact with it before the page behind it:\n"
-                f"{overlay_info}"
-                f"\n{'─' * 40}\n"
-            )
         return {
             "type": "text",
-            "text": f"{header}\n\n{text}",
+            "text": f"URL: {url}\nTitle: {title}\n\n{text}",
         }
 
     async def _list_elements(self, _inp: dict) -> dict:
@@ -453,21 +440,11 @@ class BrowserTools:
                 const rect = el.getBoundingClientRect();
                 return rect.width > 0 && rect.height > 0;
             }
-            // Find the topmost visible modal/overlay container
+            // Only detect true ARIA modals — not sidebars, drawers, etc.
             const modalRoot = document.querySelector(
                 '[role="dialog"]:not([hidden]), [role="alertdialog"]:not([hidden]), ' +
                 'dialog[open], [aria-modal="true"]'
-            ) || (() => {
-                const candidates = document.querySelectorAll(
-                    '[class*="modal" i], [class*="dialog" i], [class*="drawer" i], ' +
-                    '[class*="popup" i], [class*="overlay" i], [class*="sheet" i], ' +
-                    '[class*="backdrop" i]'
-                );
-                for (const el of candidates) {
-                    if (isVisible(el) && el.innerText.trim().length > 20) return el;
-                }
-                return null;
-            })();
+            ) || null;
             const hasModal = modalRoot && isVisible(modalRoot);
 
             function collect(root, inModal) {
@@ -579,113 +556,58 @@ class BrowserTools:
             return {"type": "text", "text": f"Key '{key}' not allowed. Use one of: {', '.join(sorted(allowed))}"}
         await self._page.keyboard.press(key)
         await self._page.wait_for_timeout(400)
-        dom_change = await self._describe_dom_change()
+        text_after = await self._page.inner_text("body")
+        diff = self._dom_diff(self._last_page_text, text_after)
+        self._last_page_text = text_after
         result = f"Pressed {key}. Now at: {self._page.url}"
-        if dom_change:
-            result += f"\n\n{dom_change}"
+        if diff:
+            result += f"\n\n{diff}"
+        result += "\n\n" + await self._get_page_context()
         return {"type": "text", "text": result}
 
-    async def _describe_dom_change(self) -> str:
-        """Summarise visible modals, dialogs, drawers, or newly visible overlays."""
-        try:
-            summary = await self._page.evaluate(
-                """() => {
-                function isVisible(el) {
-                    const style = window.getComputedStyle(el);
-                    if (style.display === 'none' || style.visibility === 'hidden') return false;
-                    if (parseFloat(style.opacity) < 0.1) return false;
-                    const rect = el.getBoundingClientRect();
-                    return rect.width > 0 && rect.height > 0;
-                }
-                const parts = [];
-                const dialogs = document.querySelectorAll(
-                    '[role="dialog"], [role="alertdialog"], dialog[open]'
-                );
-                dialogs.forEach(d => {
-                    if (isVisible(d)) {
-                        const text = d.innerText.trim().substring(0, 600);
-                        parts.push('MODAL/DIALOG visible:\\n' + text);
-                    }
-                });
-                if (parts.length === 0) {
-                    const candidates = document.querySelectorAll(
-                        '[class*="modal" i], [class*="dialog" i], [class*="drawer" i], ' +
-                        '[class*="popup" i], [class*="overlay" i], [class*="sheet" i], ' +
-                        '[class*="backdrop" i], [class*="lightbox" i], ' +
-                        '[data-modal], [data-dialog], [data-overlay], ' +
-                        '[aria-modal="true"]'
-                    );
-                    candidates.forEach(el => {
-                        if (isVisible(el)) {
-                            const text = el.innerText.trim().substring(0, 400);
-                            if (text.length > 20) parts.push('OVERLAY visible:\\n' + text);
-                        }
-                    });
-                }
-                // Detect high-z-index fixed/absolute overlays even without modal classes
-                if (parts.length === 0) {
-                    document.querySelectorAll('body > div, body > aside, body > section').forEach(el => {
-                        const style = window.getComputedStyle(el);
-                        const z = parseInt(style.zIndex, 10);
-                        if (z > 100 && (style.position === 'fixed' || style.position === 'absolute') && isVisible(el)) {
-                            const text = el.innerText.trim().substring(0, 400);
-                            if (text.length > 20) parts.push('OVERLAY visible (z-index ' + z + '):\\n' + text);
-                        }
-                    });
-                }
-                // Detect open menus, popovers, listboxes, and dropdowns
-                const menuSelectors = [
-                    '[role="menu"]:not([hidden])',
-                    '[role="listbox"]:not([hidden])',
-                    '[role="combobox"][aria-expanded="true"]',
-                    '[role="tooltip"]:not([hidden])',
-                    '[data-radix-popper-content-wrapper]',
-                    '[data-popover-open]',
-                    '[class*="popover" i]:not([hidden])',
-                    '[class*="dropdown" i][class*="open" i]',
-                    '[class*="dropdown" i][class*="show" i]',
-                    '[class*="menu" i][class*="open" i]',
-                    '[aria-expanded="true"] + [role="listbox"]',
-                    '[aria-expanded="true"] + [role="menu"]',
-                ];
-                menuSelectors.forEach(sel => {
-                    try {
-                        document.querySelectorAll(sel).forEach(el => {
-                            if (isVisible(el)) {
-                                const text = el.innerText.trim().substring(0, 500);
-                                if (text.length > 10) {
-                                    const items = [...el.querySelectorAll(
-                                        '[role="menuitem"], [role="option"], li, a, button'
-                                    )].filter(isVisible).map(i => i.innerText.trim().split('\n')[0]).filter(t => t.length > 0).slice(0, 15);
-                                    if (items.length > 0) {
-                                        parts.push('DROPDOWN/MENU open — items:\\n' + items.join('\\n'));
-                                    } else {
-                                        parts.push('DROPDOWN/MENU visible:\\n' + text);
-                                    }
-                                }
-                            }
-                        });
-                    } catch(e) {}
-                });
-                // Fallback: check activeElement context
-                const active = document.activeElement;
-                if (active && active !== document.body) {
-                    const listbox = active.closest('[role="listbox"], [role="menu"], [role="combobox"]')
-                        || document.querySelector('[role="listbox"]:not([hidden]), [role="menu"]:not([hidden])');
-                    if (listbox && isVisible(listbox)) {
-                        const text = listbox.innerText.trim().substring(0, 400);
-                        if (!parts.some(p => p.includes(text.substring(0, 50)))) {
-                            parts.push('DROPDOWN/MENU visible:\\n' + text);
-                        }
-                    }
-                }
-                // Deduplicate
-                return [...new Set(parts)].join('\\n\\n');
-            }"""
-            )
-        except Exception:
+    def _dom_diff(self, before: str, after: str, max_lines: int = 80) -> str:
+        """Return a unified diff of page text, truncated to max_lines."""
+        if not before and not after:
             return ""
-        return summary or ""
+        a = before.strip().splitlines(keepends=True)
+        b = after.strip().splitlines(keepends=True)
+        diff_lines = list(difflib.unified_diff(a, b, fromfile="before", tofile="after", n=1))
+        if not diff_lines:
+            return ""
+        # Skip the --- / +++ headers, keep only @@ hunks and +/- lines
+        output = []
+        for line in diff_lines[2:]:
+            output.append(line.rstrip())
+            if len(output) >= max_lines:
+                output.append(f"... [diff truncated at {max_lines} lines]")
+                break
+        return "DOM diff:\n" + "\n".join(output)
+
+    async def _get_page_context(self) -> str:
+        """Return combined page text + interactive elements as a single string.
+
+        Appended automatically to navigate/click/press_key results so the
+        agent can decide its next action without extra tool calls.
+        """
+        parts = []
+
+        # Page text (truncated)
+        try:
+            text = await self._page.inner_text("body")
+            if len(text) > 3000:
+                text = text[:3000] + "\n... [truncated]"
+            parts.append(f"── Page text ──\n{text}")
+        except Exception:
+            parts.append("── Page text ──\n(unable to extract)")
+
+        # Interactive elements
+        try:
+            el_result = await self._list_elements({})
+            parts.append(f"── Interactive elements ──\n{el_result.get('text', '')}")
+        except Exception:
+            pass
+
+        return "\n\n".join(parts)
 
     async def _done(self, inp: dict) -> dict:
         return {"type": "text", "text": f"Exploration complete. {inp.get('summary', '')}"}

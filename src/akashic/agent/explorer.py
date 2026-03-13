@@ -51,17 +51,22 @@ As you explore, narrate your observations after each action:
 - What terminology is used? Is it clear to your persona?
 
 TOOL USAGE:
-- Use extract_text() and list_elements() as your PRIMARY way to understand pages.
-- IMPORTANT: After every click(), READ the response carefully before clicking again.
-  Clicks often open menus, dropdowns, or popovers. The response will list the items
-  that appeared. Click items from that list — do NOT guess menu item names.
-- If a click reports "No visible DOM change detected", call list_elements() or
-  extract_text() to see the current state before trying another click.
+- After every navigate(), click(), or press_key(), you receive THREE things automatically:
+  1. A git-style DOM diff showing exactly what text was added (+) and removed (-).
+  2. The full page text.
+  3. All interactive elements on the page.
+  You do NOT need to call extract_text() or list_elements() after these actions.
+- Only call extract_text() or list_elements() after scroll() or type_text(), which
+  do not include automatic page context.
+- IMPORTANT: After every click(), READ the DOM diff carefully. It shows exactly what
+  changed — menus that opened, content that appeared, sections that collapsed.
+  Click items you see in the diff — do NOT guess names.
+- If a click shows no diff, read the full page text and elements to decide your next action.
 - Take a screenshot() at least 2-3 times during exploration:
   • Once early on to capture the main layout, navigation structure, and color palette.
   • Once on a key workflow page to capture visual hierarchy and button styling.
   • Once if you encounter anything visually distinctive (charts, illustrations, empty states).
-- Do NOT screenshot every page, but do NOT skip screenshots entirely.
+- Also screenshot if you encounter a confusing layout or something unexpected.
 - Use curl() to fetch raw HTML or JSON from API endpoints you discover.
 - Use shell() to process large outputs — e.g. pipe extract_text or curl results
   through grep to count keyword occurrences, filter for specific patterns, or
@@ -78,22 +83,26 @@ MEDIA / RECORDER FLOWS:
   the full interface state. Then narrate what you see before moving on.
 - Do not leave a recording running for more than a few seconds.
 
-MODALS, POPUPS AND OVERLAYS:
-- Modals, dialogs, onboarding wizards, and banners are VALUABLE product signals.
-  They reveal onboarding flows, feature announcements, upsells, and permission
-  models. Do NOT dismiss them reflexively — explore them.
-- When you detect a modal (⚠️ ACTIVE OVERLAY in extract_text, or [MODAL] tags
-  in list_elements), READ its content, NARRATE what it communicates about the
-  product, then interact with it through its own buttons ("Next", "Configure",
-  "Get Started", "Allow", etc.).
-- If a click on a modal button fails, try list_elements() to see the exact
-  button text, then click() with that exact text. Do NOT immediately dismiss.
-- Only press Escape to close a modal AFTER you have fully documented its content
-  and there is no productive button to click (e.g. a purely informational popup
-  with only an "X" close button, after you have noted what it says).
-- NEVER use dismiss_overlays() on app modals. That tool is ONLY for invisible
-  browser-extension artifacts (Grammarly, ad blockers, etc.) that have no
-  visible content.
+CLICK TIPS:
+- click() matches by visible text. If a click fails or hits the wrong element,
+  the text you provided may be ambiguous (e.g. matching an icon, checkbox label,
+  or unrelated element). Look at the interactive elements list for the EXACT text
+  of the element you want, and try again with a more specific string.
+- If you see "matched N elements" in a click result, your text was too broad.
+  Use more specific text from the elements list.
+- If clicking produces an unexpected result, do NOT assume an overlay is blocking
+  you. Read the DOM diff and page content — you probably clicked the wrong element.
+
+MODALS AND DIALOGS:
+- Modals and dialogs are VALUABLE product signals — onboarding flows, upsells,
+  feature announcements. Do NOT dismiss them reflexively.
+- When a click opens a modal, the DOM diff will show the new content. Elements
+  inside the modal are tagged [MODAL] in the interactive elements list.
+  READ the content, NARRATE what it communicates, then interact with its buttons.
+- Only press Escape to close a modal AFTER you have documented its content
+  and there is no productive button to click.
+- dismiss_overlays() is ONLY for invisible browser-extension artifacts (Grammarly,
+  Loom widget, etc.). NEVER use it on app UI.
 - Cookie banners: accept and note the wording, then continue.
 
 SAFETY:
@@ -242,6 +251,9 @@ async def run_exploration(
         else:
             auth_note = ""
 
+        # Capture initial page context so the agent can act immediately
+        initial_context = await tools._get_page_context()
+
         # Initial message with site map and starting context
         messages = [
             {
@@ -250,8 +262,8 @@ async def run_exploration(
                     f"{auth_note}"
                     f"You are now on: {current_url}\n\n"
                     f"Site map from initial crawl:\n{site_map_text}\n\n"
-                    "Begin exploring. Start by using extract_text() and list_elements() "
-                    "to understand the current page."
+                    f"{initial_context}\n\n"
+                    "Begin exploring."
                 ),
             }
         ]
@@ -277,18 +289,19 @@ async def run_exploration(
             text_blocks = [b for b in response.content if b.type == "text"]
             tool_use_blocks = [b for b in response.content if b.type == "tool_use"]
 
-            # Capture any narration
+            # Capture narration but don't print yet — print after tools execute
             pending_observation = []
             for tb in text_blocks:
                 if tb.text:
                     transcript_parts.append(tb.text)
                     pending_observation.append(tb.text)
-                    if on_text:
-                        on_text(tb.text)
             observation_text = "\n\n".join(pending_observation)
 
             if not tool_use_blocks:
-                # Model is done talking, no tools — we're finished
+                # Model is done talking, no tools — print narration now and finish
+                if on_text:
+                    for text in pending_observation:
+                        on_text(text)
                 break
 
             # Execute each tool call
@@ -301,6 +314,12 @@ async def run_exploration(
 
                 # Check for done signal
                 if tool_name == "done":
+                    if on_step:
+                        on_step(step, config.max_exploration_steps, "done", "exploration complete")
+                    if on_text:
+                        for text in pending_observation:
+                            on_text(text)
+                        pending_observation = []
                     result = await tools.execute(tool_name, tool_input)
                     exploration_log.actions.append(
                         ExplorationAction(
@@ -309,8 +328,6 @@ async def run_exploration(
                             observation=tool_input.get("summary", "") or observation_text,
                         )
                     )
-                    if on_step:
-                        on_step(step, config.max_exploration_steps, "done", "exploration complete")
                     transcript_parts.append(f"[DONE] {tool_input.get('summary', '')}")
                     exploration_log.total_steps = step
                     exploration_log.screenshots_taken = tools.screenshot_count
@@ -322,10 +339,7 @@ async def run_exploration(
                         await context.close()
                     return exploration_log, transcript
 
-                # Execute the tool
-                result = await tools.execute(tool_name, tool_input)
-
-                # Log the action
+                # Print step BEFORE executing — so the user sees what's about to happen
                 target_str = (
                     tool_input.get("url")
                     or tool_input.get("selector")
@@ -333,6 +347,13 @@ async def run_exploration(
                     or tool_input.get("field")
                     or ""
                 )
+                if on_step:
+                    on_step(step, config.max_exploration_steps, tool_name, target_str)
+
+                # Execute the tool
+                result = await tools.execute(tool_name, tool_input)
+
+                # Log the action
                 action = ExplorationAction(
                     step=step,
                     action=tool_name,
@@ -342,9 +363,6 @@ async def run_exploration(
                 )
                 exploration_log.actions.append(action)
                 observation_text = ""  # consumed; don't repeat on subsequent tools in same turn
-
-                if on_step:
-                    on_step(step, config.max_exploration_steps, tool_name, target_str)
 
                 # Build tool result
                 if result.get("type") == "image":
@@ -374,6 +392,11 @@ async def run_exploration(
 
                 if step >= config.max_exploration_steps:
                     break
+
+            # Print narration AFTER tools execute — so it reads as observations
+            if on_text and pending_observation:
+                for text in pending_observation:
+                    on_text(text)
 
             messages.append(llm.format_tool_results(tool_results))
 
