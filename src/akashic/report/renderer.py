@@ -217,13 +217,15 @@ _HTML_TEMPLATE = """\
     position: relative;
   }}
   .cite a {{
-    color: rgba(0, 0, 255, 0.6);
-    text-decoration: none;
+    color: #4361ee;
+    text-decoration: underline;
+    text-decoration-color: rgba(67, 97, 238, 0.35);
+    text-underline-offset: 1px;
     cursor: pointer;
   }}
   .cite a:hover {{
-    color: rgba(0, 0, 255, 1);
-    text-decoration: underline;
+    color: #3a0ca3;
+    text-decoration-color: #3a0ca3;
   }}
   .cite-popup {{
     position: absolute;
@@ -432,6 +434,31 @@ _HTML_TEMPLATE = """\
     .footer-left {{ grid-column: 1 / -1; }}
     .footer-right {{ grid-column: 1 / -1; }}
     .section {{ grid-gap: 0; }}
+    .cite-popup {{
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      top: auto;
+      transform: none;
+      max-width: 100%;
+      width: 100%;
+      border-radius: 12px 12px 0 0;
+      max-height: 70vh;
+      overflow-y: auto;
+      pointer-events: auto;
+      padding: 16px;
+      font-size: 14px;
+    }}
+    .cite-popup::after {{ display: none; }}
+    .cite-popup.below {{ top: auto; bottom: 0; }}
+    .cite-popup img {{ max-width: 100%; }}
+  }}
+  .cite-overlay {{
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.3);
+    z-index: 999;
   }}
 </style>
 </head>
@@ -492,16 +519,15 @@ _HTML_TEMPLATE = """\
 <script>
 (function() {{
   let popup = null;
+  let overlay = null;
+  const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
   function clamp(a) {{
     if (!popup) return;
-    // Reset positioning before measuring
     popup.classList.remove('below');
     popup.style.left = '';
     popup.style.transform = '';
-    // Flip below if clipped at top
     const r = popup.getBoundingClientRect();
     if (r.top < 0) popup.classList.add('below');
-    // Nudge horizontally if clipped at edges
     const r2 = popup.getBoundingClientRect();
     if (r2.left < 8) {{
       popup.style.left = '0';
@@ -516,6 +542,7 @@ _HTML_TEMPLATE = """\
     popup.style.opacity = '1';
   }}
   function show(a) {{
+    hide();
     const detail = a.getAttribute('data-detail');
     if (!detail) return;
     popup = document.createElement('span');
@@ -527,21 +554,45 @@ _HTML_TEMPLATE = """\
       const img = document.createElement('img');
       img.src = thumb;
       img.alt = 'Screenshot';
-      img.onload = function() {{ clamp(a); }};
+      if (!isTouch) img.onload = function() {{ clamp(a); }};
       popup.appendChild(img);
     }}
     a.closest('.cite').appendChild(popup);
-    clamp(a);
+    if (isTouch) {{
+      overlay = document.createElement('div');
+      overlay.className = 'cite-overlay';
+      overlay.addEventListener('click', hide);
+      document.body.appendChild(overlay);
+      popup.style.opacity = '1';
+    }} else {{
+      clamp(a);
+    }}
   }}
   function hide() {{
+    if (overlay) {{ overlay.remove(); overlay = null; }}
     if (popup) {{ popup.remove(); popup = null; }}
   }}
   document.addEventListener('pointerenter', function(e) {{
+    if (isTouch) return;
     const a = e.target.closest('.cite a');
     if (a) show(a);
   }}, true);
   document.addEventListener('pointerleave', function(e) {{
+    if (isTouch) return;
     if (e.target.closest('.cite a')) hide();
+  }}, true);
+  document.addEventListener('click', function(e) {{
+    if (!isTouch) return;
+    const a = e.target.closest('.cite a');
+    if (a) {{
+      e.preventDefault();
+      const cite = a.closest('.cite');
+      if (popup && popup.parentElement === cite) {{
+        hide();
+      }} else {{
+        show(a);
+      }}
+    }}
   }}, true);
 }})();
 </script>
