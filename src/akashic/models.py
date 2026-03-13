@@ -99,6 +99,7 @@ class CogWalkthroughStep(BaseModel):
     will_notice: str = ""
     will_connect: str = ""
     will_see_progress: str = ""
+    reason: str = ""  # explanation for any Friction/Fail ratings
 
 
 class Workflows(BaseModel):

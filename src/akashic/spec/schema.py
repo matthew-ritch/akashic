@@ -83,6 +83,7 @@ IMPLICIT_SPEC_SCHEMA = {
                             "will_notice": {"type": "string"},
                             "will_connect": {"type": "string"},
                             "will_see_progress": {"type": "string"},
+                            "reason": {"type": "string"},
                         },
                     },
                 },

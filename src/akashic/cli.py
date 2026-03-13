@@ -53,15 +53,57 @@ def scan(
     port: int = typer.Option(4040, "--port", help="Report server port"),
     no_report: bool = typer.Option(False, "--no-report", help="Skip starting the report server"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show detailed progress"),
+    resume: Optional[str] = typer.Option(
+        None, "--resume",
+        help="Resume synthesis from a previous scan directory (skips recon and exploration)",
+    ),
+    instruction: Optional[str] = typer.Option(
+        None, "--instruction", "-i",
+        help="Extra instruction for the exploration agent (e.g. \"try the recorder at /new\")",
+    ),
+    use_fake_ui_for_media_stream: bool = typer.Option(
+        True, "--use-fake-ui-for-media-stream/--no-use-fake-ui-for-media-stream",
+        help="Pass --use-fake-ui-for-media-stream to Chromium (auto-accepts camera/mic prompts)",
+    ),
+    use_fake_device_for_media_stream: bool = typer.Option(
+        True, "--use-fake-device-for-media-stream/--no-use-fake-device-for-media-stream",
+        help="Pass --use-fake-device-for-media-stream to Chromium (provides a synthetic test-card stream)",
+    ),
+    headed: bool = typer.Option(
+        False, "--headed",
+        help="Show the browser window on screen (disable headless mode) for debugging",
+    ),
+    debug: bool = typer.Option(
+        False, "--debug",
+        help="Log all tool inputs and outputs to stderr for debugging",
+    ),
 ) -> None:
     """Scan a web app and generate its implicit spec."""
+    if resume:
+        _resume_synthesis(resume, port=port, no_report=no_report)
+        return
+
     url = _validate_url(url)
+
+    if debug:
+        import logging
+        logging.basicConfig(
+            level=logging.DEBUG,
+            format="%(name)s %(message)s",
+            stream=__import__("sys").stderr,
+        )
+
     config = ScanConfig.from_env_and_args(
         target_url=url,
         persona=persona,
         output_dir=output,
         report_port=port,
         verbose=verbose,
+        debug=debug,
+        extra_instruction=instruction,
+        fake_ui_for_media_stream=use_fake_ui_for_media_stream,
+        fake_device_for_media_stream=use_fake_device_for_media_stream,
+        headless=not headed,
     )
 
     if not config.llm_api_key:
@@ -105,6 +147,111 @@ def scan(
         serve_report(scan_dir, port)
 
 
+def _resume_synthesis(scan_dir_path: str, port: int, no_report: bool) -> None:
+    """Re-run synthesis on a previously completed exploration."""
+    from akashic.models import ScanMeta, SiteMap
+    from akashic.config import ScanConfig
+
+    scan_dir = Path(scan_dir_path).expanduser()
+    if not scan_dir.exists():
+        console.print(f"[red]Error:[/red] Scan directory not found: {scan_dir}")
+        raise typer.Exit(1)
+
+    transcript_file = scan_dir / "exploration_transcript.txt"
+    site_map_file = scan_dir / "site_map.json"
+    meta_file = scan_dir / "scan_meta.json"
+
+    for f in (transcript_file, site_map_file):
+        if not f.exists():
+            console.print(f"[red]Error:[/red] Missing required file: {f.name} — was this scan completed?")
+            raise typer.Exit(1)
+
+    site_map = SiteMap.model_validate_json(site_map_file.read_text())
+    exploration_transcript = transcript_file.read_text()
+
+    if meta_file.exists():
+        meta = ScanMeta.model_validate_json(meta_file.read_text())
+        target_url = meta.target_url
+        persona = meta.persona
+    else:
+        # Infer from site map and scan dir name
+        target_url = site_map.root_url
+        # Try to extract persona from dir name: ..._<hostname>_<persona>
+        dir_parts = scan_dir.name.rsplit("_", 1)
+        persona = dir_parts[-1] if len(dir_parts) > 1 else "target"
+
+    config = ScanConfig.from_env_and_args(
+        target_url=target_url,
+        persona=persona,
+        report_port=port,
+    )
+    if not config.llm_api_key:
+        console.print("[red]Error:[/red] AKASHIC_LLM_API_KEY not set.")
+        raise typer.Exit(1)
+
+    console.print()
+    console.print("[bold]◈ Akashic v0[/bold] — Resuming synthesis")
+    console.print(f"  Scan dir: [dim]{scan_dir}[/dim]")
+    console.print()
+
+    result = asyncio.run(_run_synthesis_only(config, site_map, exploration_transcript, scan_dir))
+
+    from akashic.report.renderer import render_cli_output
+    render_cli_output(result, console)
+
+    if not no_report:
+        console.print()
+        console.print(f"  Full report → [link=http://localhost:{port}/report]http://localhost:{port}/report[/link]")
+        console.print()
+        from akashic.report.server import serve_report
+        serve_report(scan_dir, port)
+
+
+async def _run_synthesis_only(
+    config: ScanConfig,
+    site_map,
+    exploration_transcript: str,
+    scan_dir: Path,
+) -> dict:
+    """Run only the synthesis phase using pre-saved exploration data."""
+    from akashic.spec.synthesizer import synthesize_spec
+    from akashic.models import ScanMeta
+    import json
+
+    meta_file = scan_dir / "scan_meta.json"
+    if meta_file.exists():
+        meta = ScanMeta.model_validate_json(meta_file.read_text())
+    else:
+        # Build minimal meta from config
+        from datetime import datetime, timezone
+        meta = ScanMeta(
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            target_url=config.target_url,
+            persona=config.persona,
+            persona_description=config.persona_description,
+            model=config.llm_model,
+            scan_dir=str(scan_dir),
+        )
+
+    console.print("  ├─ [dim]synthesis: generating implicit spec[/dim]")
+    implicit_spec = await synthesize_spec(
+        config=config,
+        site_map=site_map,
+        exploration_transcript=exploration_transcript,
+        screenshots_dir=scan_dir / "screenshots",
+    )
+
+    (scan_dir / "implicit_spec.json").write_text(implicit_spec.model_dump_json(indent=2))
+
+    from akashic.report.renderer import render_html_report
+    html = render_html_report(implicit_spec, meta)
+    (scan_dir / "report.html").write_text(html)
+
+    console.print("  └─ [dim]done[/dim]")
+
+    return {"spec": implicit_spec, "meta": meta, "site_map": site_map}
+
+
 async def _run_scan(config: ScanConfig, scan_dir: Path) -> dict:
     """Run the full scan pipeline: recon → explore → synthesize."""
     from akashic.scanner.recon import run_recon
@@ -124,10 +271,25 @@ async def _run_scan(config: ScanConfig, scan_dir: Path) -> dict:
 
     # Phase 2: agentic browser exploration
     console.print("  ├─ [dim]agent: launching browser exploration[/dim]")
+
+    def _on_step(step: int, max_steps: int, tool_name: str, target: str) -> None:
+        label = f"{tool_name}({target[:60]}" + (")" if len(target) <= 60 else "…)")
+        console.print(f"  │  [dim]step {step}/{max_steps} — {label}[/dim]")
+
+    def _on_text(text: str) -> None:
+        # Print each non-empty line of the agent's narration, indented
+        for line in text.strip().splitlines():
+            line = line.strip()
+            if line:
+                console.print(f"  │  [italic dim]{line[:120]}{'...' if len(line) > 120 else ''}[/italic dim]")
+
     exploration_log, exploration_transcript = await run_exploration(
         config=config,
         site_map=site_map,
         screenshots_dir=scan_dir / "screenshots",
+        on_step=_on_step,
+        on_text=_on_text,
+        scan_dir=scan_dir,
     )
 
     console.print(
@@ -135,10 +297,11 @@ async def _run_scan(config: ScanConfig, scan_dir: Path) -> dict:
         f"{exploration_log.screenshots_taken} screenshots[/dim]"
     )
 
-    # Save exploration log
+    # Save exploration log and transcript
     (scan_dir / "exploration_log.json").write_text(
         exploration_log.model_dump_json(indent=2)
     )
+    (scan_dir / "exploration_transcript.txt").write_text(exploration_transcript)
 
     # Phase 3: spec synthesis
     console.print("  ├─ [dim]synthesis: generating implicit spec[/dim]")

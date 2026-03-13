@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 from pathlib import Path
 
 from akashic.config import ScanConfig
 from akashic.llm import create_llm_client
 from akashic.models import ImplicitSpec, SiteMap
 from akashic.spec.schema import IMPLICIT_SPEC_SCHEMA
+
+logger = logging.getLogger("akashic.synthesis")
 
 
 SYNTHESIS_SYSTEM_PROMPT = """\
@@ -26,7 +30,10 @@ what a real user would perceive based solely on what they see and experience.
 ## Spec Schema (fill every field)
 
 ### 1. Product Identity
-- **jtbd**: Job-to-be-done in Ulwick format: [direction] + [metric] + [object of control] + [context]
+- **jtbd**: Job-to-be-done in Ulwick format: [direction] + [metric] + [object of control] + [context]. \
+Examples: "Minimize the time it takes to triage incoming support tickets across channels", \
+"Increase the accuracy of project status visibility for team leads". Be specific to what the UI \
+actually emphasizes — not a generic category like "increase productivity".
 - **description**: One-sentence description of what this product does
 - **anti_goals**: 3-5 things this product is explicitly NOT (infer from UI)
 - **flags**: Any ⚠ observations about unclear identity
@@ -43,17 +50,20 @@ what a real user would perceive based solely on what they see and experience.
 
 ### 3. Value & Information Hierarchy
 - **value_prop**: The #1 reason a user comes to this product (as communicated by UI)
-- **per_page**: For each key page: page name, most prominent element, intended user action
-- **feature_stack**: Features ordered by prominence. Per feature: name, prominence (high/med/low), \
-clicks from home, Kano category (must-have / performance / delighter)
-- **color_semantics**: What colors mean (e.g. {{"green": "normal", "red": "alert"}})
+- **per_page**: For each key page: `page`, `primary_element`, `user_action`
+- **feature_stack**: Features ordered by prominence. Each entry: `feature` (string name), \
+`prominence` (high/med/low), `clicks_from_home` (integer), `kano` (must-have / performance / delighter)
+- **color_semantics**: What colors mean in the UI (e.g. {{"green": "success/active", "red": "error/destructive", "blue": "primary action"}}). \
+If screenshots were provided, reference the actual colors you observed. If no visual data is available, state that.
 - **flags**: Priority inversions, mismatches between visual weight and importance
 
 ### 4. Workflows
-- **journeys**: Top 3 user journeys. Per journey: name, steps, success state
-- **cog_walkthrough**: Per step in each journey: will user try the right thing (Pass/Friction/Fail), \
-will they notice the right control, will they connect control to effect, will they see progress
-- **friction_map**: Per step: friction level (zero / acceptable / guided-only)
+- **journeys**: Top 3 user journeys. Per journey: `name`, `steps` (list of strings), `success_state`
+- **cog_walkthrough**: A flat list of step evaluations across all journeys. Each entry: \
+`step` (string), `will_try` (Pass/Friction/Fail), `will_notice`, `will_connect`, `will_see_progress`. \
+For any Friction or Fail rating, add a `reason` field (1 sentence) explaining what you observed that \
+caused the friction — e.g. "Button label says 'New' but opens agent creator, not task creator".
+- **friction_map**: A JSON object mapping step name to friction level. Example: `{{"Sign up": "zero", "Create project": "guided-only"}}`. Values: zero / acceptable / guided-only
 - **flags**: Dead ends, confusing flows, missing affordances
 
 ### 5. Onboarding
@@ -65,16 +75,22 @@ will they notice the right control, will they connect control to effect, will th
 
 ### 6. Emotional Register
 - **primary_emotion**: Confident / Empowered / Calm / Urgent / Curious / Informed
-- **feels_like**: What using this product feels like
-- **does_not_feel_like**: What it explicitly does NOT feel like
+- **feels_like**: What using this product feels like — be specific and reference actual UI elements. \
+Example: "Like having a dashboard that quietly surfaces what needs attention without demanding action" \
+(not generic phrases like "having a powerful tool").
+- **does_not_feel_like**: What it explicitly does NOT feel like — contrast with a named competing paradigm. \
+Example: "Does not feel like a blank canvas (Google Docs) — every page has structure pre-applied."
 - **flags**: Emotional mismatches, anxiety-inducing patterns
 
 ## Rules
 - Every observation must be grounded in something you actually saw during exploration.
 - Use the `flags` field in each section for ⚠ warnings about misalignment, confusion, or gaps.
+- Each flag must be a DISTINCT observation. Do not repeat the same insight across sections. \
+If "AI features overshadow basic features" is flagged in Product Identity, do not re-flag it \
+in Value Hierarchy, Workflows, and Onboarding — instead flag something different in each.
 - Be specific — reference actual page names, button labels, UI elements.
 - If you couldn't observe something, say so honestly rather than fabricating.
-- Respond with ONLY the JSON object matching the schema. No markdown, no commentary.\
+- Respond with ONLY the raw JSON object. Do NOT wrap in ```json code fences. No markdown, no commentary.\
 """
 
 
@@ -138,11 +154,122 @@ matching the schema. Remember: report only what the UI actually communicates, no
             raw_text = block.text.strip()
             break
 
-    # Handle potential markdown code fences
-    if raw_text.startswith("```"):
-        # Strip ```json ... ``` wrapper
-        lines = raw_text.split("\n")
-        raw_text = "\n".join(lines[1:-1]).strip()
+    logger.debug("Synthesis raw response (%d chars):\n%s", len(raw_text), raw_text[:2000])
 
-    spec_data = json.loads(raw_text)
-    return ImplicitSpec.model_validate(spec_data)
+    # Always save raw synthesis response for debugging
+    raw_response_path = screenshots_dir.parent / "synthesis_raw_response.txt"
+    raw_response_path.write_text(raw_text)
+
+    spec_data = _extract_json(raw_text)
+    if spec_data is None:
+        logger.warning("Initial JSON extraction failed, asking LLM to fix")
+        # Ask the model to fix its own output
+        fix_response = await llm.chat(
+            model=config.llm_model,
+            max_tokens=4096,
+            system="Return only a valid JSON object. No markdown, no commentary, no code fences.",
+            messages=[
+                {"role": "user", "content": user_content},
+                {"role": "assistant", "content": raw_text},
+                {
+                    "role": "user",
+                    "content": (
+                        "Your response was not valid JSON. Return ONLY the JSON object, "
+                        "nothing else. Ensure all string values have properly escaped quotes "
+                        "and no trailing commas."
+                    ),
+                },
+            ],
+        )
+        raw_text = ""
+        for block in fix_response.content:
+            if block.type == "text" and block.text:
+                raw_text = block.text.strip()
+                break
+        logger.debug("Fix attempt raw response (%d chars):\n%s", len(raw_text), raw_text[:2000])
+        spec_data = _extract_json(raw_text)
+
+    if spec_data is None:
+        raise ValueError(
+            f"Could not parse JSON from synthesis response. Raw text:\n{raw_text[:500]}"
+        )
+
+    logger.debug("Parsed spec_data top-level keys: %s", list(spec_data.keys()))
+    _normalize_spec_data(spec_data)
+    spec = ImplicitSpec.model_validate(spec_data)
+
+    # Sanity check: if the spec is completely empty, something went wrong
+    if not spec.product_identity.jtbd and not spec.product_identity.description and not spec.target_user.role:
+        logger.warning("Spec is empty after parsing. spec_data keys: %s", list(spec_data.keys()))
+        # Save raw response for debugging
+        raise ValueError(
+            f"Synthesis produced an empty spec. The LLM response did not match the expected schema.\n"
+            f"Top-level keys in parsed JSON: {list(spec_data.keys())}\n"
+            f"Raw response (first 1000 chars):\n{raw_text[:1000]}"
+        )
+
+    return spec
+
+
+def _normalize_spec_data(data: dict) -> None:
+    """Fix common LLM field-naming drift so Pydantic validation succeeds."""
+    # feature_stack: LLM sometimes uses "name" instead of "feature"
+    vh = data.get("value_hierarchy", {})
+    for entry in vh.get("feature_stack", []):
+        if "name" in entry and "feature" not in entry:
+            entry["feature"] = entry.pop("name")
+
+    # friction_map: LLM sometimes returns a list of {step, friction} instead of dict
+    wf = data.get("workflows", {})
+    fm = wf.get("friction_map")
+    if isinstance(fm, list):
+        wf["friction_map"] = {
+            entry["step"]: entry.get("friction", "")
+            for entry in fm
+            if isinstance(entry, dict) and "step" in entry
+        }
+
+    # cog_walkthrough: LLM sometimes returns a dict keyed by journey name
+    cw = wf.get("cog_walkthrough")
+    if isinstance(cw, dict):
+        flat: list[dict] = []
+        for steps in cw.values():
+            if isinstance(steps, list):
+                flat.extend(steps)
+            elif isinstance(steps, dict):
+                flat.append(steps)
+        wf["cog_walkthrough"] = flat
+
+
+def _extract_json(text: str) -> dict | None:
+    """Extract a JSON object from text, handling code fences and leading/trailing prose."""
+    if not text:
+        return None
+
+    # Strip markdown code fences
+    fenced = re.search(r"```(?:json)?\s*\n([\s\S]*?)\n```", text)
+    if fenced:
+        text = fenced.group(1).strip()
+
+    # Find the outermost {...} block
+    start = text.find("{")
+    if start == -1:
+        return None
+    depth = 0
+    end = -1
+    for i in range(start, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                end = i
+                break
+    if end == -1:
+        return None
+
+    candidate = text[start : end + 1]
+    try:
+        return json.loads(candidate)
+    except json.JSONDecodeError:
+        return None

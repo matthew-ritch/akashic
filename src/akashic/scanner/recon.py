@@ -182,7 +182,7 @@ def _normalize_url(url: str) -> str:
 
 def _extract_sitemap_urls(sitemap_xml: str, base_domain: str | None) -> list[str]:
     """Extract URLs from a sitemap.xml."""
-    soup = BeautifulSoup(sitemap_xml, "lxml")
+    soup = BeautifulSoup(sitemap_xml, "lxml-xml")
     urls = []
     for loc in soup.find_all("loc"):
         url = loc.get_text(strip=True)
