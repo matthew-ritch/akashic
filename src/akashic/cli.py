@@ -41,11 +41,6 @@ def _validate_url(url: str) -> str:
 @app.command()
 def scan(
     url: Optional[str] = typer.Argument(None, help="URL of the web app to scan"),
-    persona: str = typer.Option(
-        "target",
-        "--persona", "-p",
-        help='Persona: "target", "power", "noob", or a custom description',
-    ),
     output: Optional[str] = typer.Option(
         None, "--output", "-o",
         help="Override output directory (default: /data/scans)",
@@ -99,7 +94,6 @@ def scan(
 
     config = ScanConfig.from_env_and_args(
         target_url=url,
-        persona=persona,
         output_dir=output,
         report_port=port,
         verbose=verbose,
@@ -131,7 +125,7 @@ def scan(
     console.print(f"  Scanning [bold]{url}[/bold] ...")
 
     start = time.time()
-    result = asyncio.run(_run_scan(config, scan_dir))
+    result = asyncio.run(_run_scan(config, scan_dir, scan_start=start))
     elapsed = time.time() - start
 
     console.print(f"  [dim]Done in {elapsed:.0f}s[/dim]")
@@ -144,7 +138,7 @@ def scan(
     if not no_report:
         console.print()
         console.print(f"  Full report → [link=http://localhost:{port}/report]http://localhost:{port}/report[/link]")
-        console.print(f"  Rerun with different persona → [dim]akashic scan {url} --persona \"noob\"[/dim]")
+        console.print(f"  Rerun with a twist → [dim]akashic scan {url} --instruction \"behave like a total noob\"[/dim]")
         console.print()
 
         from akashic.report.server import serve_report
@@ -176,17 +170,12 @@ def _resume_synthesis(scan_dir_path: str, port: int, no_report: bool) -> None:
     if meta_file.exists():
         meta = ScanMeta.model_validate_json(meta_file.read_text())
         target_url = meta.target_url
-        persona = meta.persona
     else:
-        # Infer from site map and scan dir name
+        # Infer from site map
         target_url = site_map.root_url
-        # Try to extract persona from dir name: ..._<hostname>_<persona>
-        dir_parts = scan_dir.name.rsplit("_", 1)
-        persona = dir_parts[-1] if len(dir_parts) > 1 else "target"
 
     config = ScanConfig.from_env_and_args(
         target_url=target_url,
-        persona=persona,
         report_port=port,
     )
     if not config.llm_api_key:
@@ -248,17 +237,34 @@ async def _run_synthesis_only(
         )
 
     console.print("  ├─ [dim]synthesis: generating implicit spec[/dim]")
-    implicit_spec = await synthesize_spec(
+
+    # Rebuild screenshot_data from disk for multimodal synthesis
+    import base64
+    screenshot_data: list[dict] = []
+    screenshots_dir = scan_dir / "screenshots"
+    if screenshots_dir.exists():
+        for img_file in sorted(screenshots_dir.glob("*.png"))[:5]:
+            b64 = base64.standard_b64encode(img_file.read_bytes()).decode("ascii")
+            screenshot_data.append({
+                "type": "base64",
+                "media_type": "image/png",
+                "data": b64,
+                "_path": str(img_file),
+            })
+
+    implicit_spec, screenshot_paths = await synthesize_spec(
         config=config,
         site_map=site_map,
         exploration_transcript=exploration_transcript,
         screenshots_dir=scan_dir / "screenshots",
+        screenshot_data=screenshot_data or None,
     )
 
     (scan_dir / "implicit_spec.json").write_text(implicit_spec.model_dump_json(indent=2))
 
     from akashic.report.renderer import render_html_report
-    html = render_html_report(implicit_spec, meta)
+
+    html = render_html_report(implicit_spec, meta, screenshot_paths=screenshot_paths)
     (scan_dir / "report.html").write_text(html)
 
     console.print("  └─ [dim]done[/dim]")
@@ -266,7 +272,7 @@ async def _run_synthesis_only(
     return {"spec": implicit_spec, "meta": meta, "site_map": site_map}
 
 
-async def _run_scan(config: ScanConfig, scan_dir: Path) -> dict:
+async def _run_scan(config: ScanConfig, scan_dir: Path, scan_start: float = 0.0) -> dict:
     """Run the full scan pipeline: auth → recon → explore → synthesize."""
     from akashic.agent.explorer import run_exploration
     from akashic.spec.synthesizer import synthesize_spec
@@ -277,6 +283,12 @@ async def _run_scan(config: ScanConfig, scan_dir: Path) -> dict:
 
     def _on_recon(route_count: int) -> None:
         console.print(f"  ├─ [dim]recon: {route_count} routes found (post-auth)[/dim]")
+
+    def _on_auth_prompt() -> None:
+        console.print("  │")
+        console.print("  │  [bold yellow]🔑 Log in now in the browser window.[/bold yellow]")
+        console.print("  │  [bold yellow]   Press ENTER here when you're done.[/bold yellow]")
+        console.print("  │")
 
     def _on_step(step: int, max_steps: int, tool_name: str, target: str) -> None:
         label = f"{tool_name}({target[:60]}" + (")" if len(target) <= 60 else "…)")
@@ -295,6 +307,7 @@ async def _run_scan(config: ScanConfig, scan_dir: Path) -> dict:
         on_step=_on_step,
         on_text=_on_text,
         on_recon=_on_recon,
+        on_auth_prompt=_on_auth_prompt,
         scan_dir=scan_dir,
     )
 
@@ -311,7 +324,7 @@ async def _run_scan(config: ScanConfig, scan_dir: Path) -> dict:
 
     # Phase 3: spec synthesis
     console.print("  ├─ [dim]synthesis: generating implicit spec[/dim]")
-    implicit_spec = await synthesize_spec(
+    implicit_spec, screenshot_paths = await synthesize_spec(
         config=config,
         site_map=site_map,
         exploration_transcript=exploration_transcript,
@@ -333,17 +346,17 @@ async def _run_scan(config: ScanConfig, scan_dir: Path) -> dict:
         model=config.llm_model,
         total_steps=exploration_log.total_steps,
         screenshots_taken=exploration_log.screenshots_taken,
+        duration_seconds=round(time.time() - scan_start, 1),
         scan_dir=str(scan_dir),
     )
     (scan_dir / "scan_meta.json").write_text(meta.model_dump_json(indent=2))
 
     # Render HTML report
     from akashic.report.renderer import render_html_report
-    html = render_html_report(implicit_spec, meta)
-    (scan_dir / "report.html").write_text(html)
 
-    route_count = len(site_map.pages)
-    console.print(f"  └─ [dim]done · {route_count} pages · {exploration_log.total_steps} actions[/dim]")
+    html = render_html_report(implicit_spec, meta, screenshot_paths=screenshot_paths)
+    (scan_dir / "report.html").write_text(html)
+    console.print(f"  └─ [dim]done · {len(site_map.pages)} pages · {exploration_log.total_steps} actions[/dim]")
 
     return {
         "spec": implicit_spec,

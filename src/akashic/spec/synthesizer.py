@@ -68,6 +68,11 @@ the actual colors you observed — e.g. {{"green": "success/complete status", "b
 `step` (string), `will_try` (Pass/Friction/Fail), `will_notice`, `will_connect`, `will_see_progress`. \
 Only include a `reason` field for Friction or Fail ratings (1 sentence explaining what you observed). \
 Omit `reason` entirely for Pass ratings.
+  - IMPORTANT: Steps marked [BOT_LIMITATION] in the transcript failed due to automation tooling \
+(Playwright click timeouts, element ambiguity, etc.), NOT necessarily real user friction. \
+For these steps, do NOT rate them as Friction or Fail unless you have independent evidence \
+that a human user would also struggle. If the only evidence is the bot's click failure, rate \
+the step as Pass and omit it from the friction_map or note "bot-only" in the reason.
 - **friction_map**: A JSON object mapping step name to friction level. Example: `{{"Sign up": "zero", "Create project": "guided-only"}}`. Values: zero / acceptable / guided-only
 - **flags**: Dead ends, confusing flows, missing affordances
 
@@ -133,7 +138,7 @@ Return a JSON object with this exact structure (fill all fields):
     "does_not_feel_like": "...",
     "flags": ["⚠ ..."]
   }},
-  "sources": [{{"detail": "...", "url": "..."}}]
+  "sources": [{{"detail": "...", "url": "...", "screenshot": 1}}]
 }}
 ```
 
@@ -144,14 +149,17 @@ academic-style markers like [1], [2] etc. within string values wherever you make
 Include a top-level `sources` array in the JSON. Each source is an object with:
 - `detail`: A brief evidence excerpt — what you observed (1 sentence)
 - `url`: The page URL where you observed it (if known)
-
-Sources are numbered starting at 1. The first item in the array is [1], second is [2], etc.
+- `screenshot`: (optional) The screenshot number (1, 2, 3...) if one of the provided \
+screenshots visually illustrates this source. Only include this field when the screenshot \
+adds meaningful visual context — e.g. showing the actual UI layout, color usage, navigation \
+hierarchy, or element being discussed. Each screenshot number should appear on at most ONE \
+source — pick the source where it's most illustrative.
 
 Example:
 ```
 "jtbd": "Minimize the time it takes to find relevant documentation [1][2]",
 "sources": [
-  {{"detail": "Homepage hero text says 'Find answers instantly'", "url": "https://example.com"}},
+  {{"detail": "Homepage hero text says 'Find answers instantly'", "url": "https://example.com", "screenshot": 1}},
   {{"detail": "Search bar is the largest element above the fold", "url": "https://example.com"}}
 ]
 ```
@@ -196,7 +204,7 @@ async def synthesize_spec(
     exploration_transcript: str,
     screenshots_dir: Path,
     screenshot_data: list[dict] | None = None,
-) -> ImplicitSpec:
+) -> tuple[ImplicitSpec, list[str]]:
     """Make a single LLM call to synthesize the implicit spec from exploration data."""
     llm = create_llm_client(
         api_key=config.llm_api_key,
@@ -219,17 +227,23 @@ Based on the site map and your exploration transcript above, produce the implici
 matching the schema. Remember: report only what the UI actually communicates, not what you think it should be."""
 
     # Build multimodal user message with screenshots if available
+    screenshot_paths: list[str] = []  # ordered list of paths for screenshots sent to LLM
     if screenshot_data:
         user_content: list[dict] = []
         # Include up to 5 screenshots as image blocks
         for i, img_data in enumerate(screenshot_data[:5]):
+            path = img_data.get("_path", "")
+            screenshot_paths.append(path)
+            # Build image source without internal fields
+            source = {k: v for k, v in img_data.items() if not k.startswith("_")}
             user_content.append({
                 "type": "image",
-                "source": img_data,
+                "source": source,
             })
+            label = Path(path).stem.replace("_", " ") if path else f"Screenshot {i + 1}"
             user_content.append({
                 "type": "text",
-                "text": f"[Screenshot {i + 1} from exploration]",
+                "text": f"[Screenshot {i + 1}: {label}]",
             })
         user_content.append({"type": "text", "text": user_text})
     else:
@@ -303,7 +317,7 @@ matching the schema. Remember: report only what the UI actually communicates, no
             f"Raw response (first 1000 chars):\n{raw_text[:1000]}"
         )
 
-    return spec
+    return spec, screenshot_paths
 
 
 def _normalize_spec_data(data: dict) -> None:

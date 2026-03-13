@@ -13,7 +13,7 @@ def _log(msg: str) -> None:
     Console(stderr=True).print(f"  │  [dim]auth: {msg}[/dim]")
 
 
-async def handle_auth(page: Page, context: BrowserContext, config: ScanConfig) -> None:
+async def handle_auth(page: Page, context: BrowserContext, config: ScanConfig, on_prompt: object = None) -> None:
     """Handle authentication before exploration begins."""
     if config.auth_method == AuthMethod.NONE:
         _log("no auth configured")
@@ -28,7 +28,7 @@ async def handle_auth(page: Page, context: BrowserContext, config: ScanConfig) -
     elif config.auth_method == AuthMethod.LOCAL_STORAGE:
         await _auth_local_storage(page, config)
     elif config.auth_method == AuthMethod.MANUAL:
-        await _auth_manual(page, config)
+        await _auth_manual(page, config, on_prompt=on_prompt)
 
 
 async def _auth_cookie(context: BrowserContext, config: ScanConfig) -> None:
@@ -165,12 +165,15 @@ async def _auth_form(page: Page, config: ScanConfig) -> None:
                 )
 
 
-async def _auth_manual(page: Page, config: ScanConfig) -> None:
+async def _auth_manual(page: Page, config: ScanConfig, on_prompt: object = None) -> None:
     """Wait for the user to log in manually in the headed browser."""
     import asyncio
 
-    _log("waiting for you to log in — the browser is open on your screen")
-    _log("press ENTER in this terminal when you're logged in and ready")
+    if on_prompt:
+        on_prompt()
+    else:
+        _log("waiting for you to log in — the browser is open on your screen")
+        _log("press ENTER in this terminal when you're logged in and ready")
 
     # Block until the user presses Enter (run the blocking input() in a thread
     # so we don't freeze the event loop — Playwright needs it for the browser).

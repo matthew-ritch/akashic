@@ -14,20 +14,11 @@ class AuthMethod(str, Enum):
     MANUAL = "manual"
 
 
-BUILTIN_PERSONAS = {
-    "target": (
-        "I'm the intended user of this product. I know this domain "
-        "but I'm seeing this app for the first time."
-    ),
-    "power": (
-        "I'm a power user. I want efficiency, shortcuts, and depth. "
-        "I'll look for advanced features and shortcuts."
-    ),
-    "noob": (
-        "I have no context. I don't know this domain. "
-        "I just landed on this app and I'm trying to figure out what it does."
-    ),
-}
+DEFAULT_PERSONA = "target"
+DEFAULT_PERSONA_DESCRIPTION = (
+    "I'm the intended user of this product. I know this domain "
+    "but I'm seeing this app for the first time."
+)
 
 
 @dataclass
@@ -66,7 +57,6 @@ class ScanConfig:
     def from_env_and_args(
         cls,
         target_url: str,
-        persona: str,
         output_dir: str | None = None,
         report_port: int = 4040,
         verbose: bool = False,
@@ -77,11 +67,8 @@ class ScanConfig:
         headless: bool = True,
     ) -> ScanConfig:
         """Build config from CLI args + environment variables."""
-        # Resolve persona
-        persona_description = BUILTIN_PERSONAS.get(
-            persona.lower(), persona
-        )
-        persona_name = persona.lower() if persona.lower() in BUILTIN_PERSONAS else persona
+        persona_name = DEFAULT_PERSONA
+        persona_description = DEFAULT_PERSONA_DESCRIPTION
 
         # Auth from env
         auth_method = AuthMethod(

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlparse
 
-from playwright.async_api import async_playwright
+from playwright.async_api import Page, async_playwright
 
 from akashic.agent.auth import handle_auth
 from akashic.agent.tools import BrowserTools
@@ -62,6 +62,9 @@ As you explore, narrate your observations after each action:
 - What terminology is used? Is it clear to your persona?
 
 TOOL USAGE:
+- You can call MULTIPLE tools in a single response to sequence actions efficiently.
+  For example, click a form field + keyboard_type text + press_key Enter in one turn
+  instead of three separate turns. This saves steps — use it for predictable sequences.
 - After every navigate(), click(), type_text(), or press_key(), you receive THREE
   things automatically:
   1. A git-style DOM diff showing exactly what text was added (+) and removed (-).
@@ -159,18 +162,19 @@ async def run_exploration(
     on_step: Callable[[int, int, str, str], None] | None = None,
     on_text: Callable[[str], None] | None = None,
     on_recon: Callable[[int], None] | None = None,
+    on_auth_prompt: Callable[[], None] | None = None,
     scan_dir: Path | None = None,
 ) -> tuple[ExplorationLog, str, SiteMap, list[dict]]:
     """
     Run the agentic browser exploration.
 
-    Handles auth, then runs HTTP recon using the browser's session cookies
-    (so the crawl sees the authenticated app, not the marketing site),
-    then launches the LLM-driven exploration.
+    Handles auth, then runs Playwright-based recon on the rendered DOM
+    (so SPAs are properly crawled), then launches the LLM-driven exploration.
 
     on_step(step, max_steps, tool_name, target) is called after each tool execution.
     on_text(text) is called whenever the agent narrates an observation.
     on_recon(route_count) is called after recon finishes.
+    on_auth_prompt() is called when manual auth is waiting for user input.
     scan_dir, if provided, receives incremental transcript + log flushes after each turn.
 
     Returns (exploration_log, transcript, site_map, screenshot_data).
@@ -239,14 +243,16 @@ async def run_exploration(
             )
             page = await context.new_page()
 
-        # Navigate to target first (manual auth needs a visible page)
+        # Navigate to target first (manual auth needs a visible page).
+        # Use domcontentloaded — networkidle can hang on SPAs that keep
+        # long-polling, and it delays the manual auth prompt.
         try:
-            await page.goto(config.target_url, wait_until="networkidle", timeout=15000)
-        except Exception:
             await page.goto(config.target_url, wait_until="domcontentloaded", timeout=15000)
+        except Exception:
+            await page.goto(config.target_url, wait_until="commit", timeout=15000)
 
         # Auth
-        await handle_auth(page, context, config)
+        await handle_auth(page, context, config, on_prompt=on_auth_prompt)
 
         # Remove browser-extension injected overlays (shadow DOM hosts from
         # extensions like Loom, Grammarly, etc.) that block page interaction.
@@ -257,13 +263,12 @@ async def run_exploration(
         current_url = page.url
 
         # --- Recon (post-auth) ---
-        # Run HTTP recon using the browser's session cookies so the crawl
-        # sees the authenticated app, not the marketing/login page.
-        from akashic.scanner.recon import run_recon
-        browser_cookies = await context.cookies()
-        site_map = await run_recon(
+        # Run Playwright-based recon using the live rendered DOM so that
+        # SPAs (React, Next.js, etc.) are properly crawled.
+        from akashic.scanner.recon import run_browser_recon
+        site_map = await run_browser_recon(
+            page,
             current_url,
-            cookies=browser_cookies,
             verbose=config.verbose,
         )
         if on_recon:
@@ -410,6 +415,7 @@ async def run_exploration(
                     target=target_str or None,
                     observation=observation_text,
                     screenshot_path=result.get("path") if result.get("type") == "image" else None,
+                    screenshot_url=result.get("url") if result.get("type") == "image" else None,
                 )
                 exploration_log.actions.append(action)
                 observation_text = ""  # consumed; don't repeat on subsequent tools in same turn
@@ -436,8 +442,21 @@ async def run_exploration(
                         "content": result.get("text", ""),
                     })
                     text_preview = (result.get("text", ""))[:200]
+                    # Tag bot-specific failures so the synthesizer can
+                    # distinguish them from genuine UX friction.
+                    bot_fail = any(
+                        marker in text_preview
+                        for marker in (
+                            "Click failed:",
+                            "Type failed:",
+                            "No element found",
+                            "Timeout",
+                            "Ambiguous:",
+                        )
+                    )
+                    tag = "[BOT_LIMITATION] " if bot_fail else ""
                     transcript_parts.append(
-                        f"[Step {step}] {tool_name}({tool_input}) → {text_preview}"
+                        f"[Step {step}] {tag}{tool_name}({tool_input}) → {text_preview}"
                     )
 
                 if step >= config.max_exploration_steps:

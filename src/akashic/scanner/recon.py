@@ -1,203 +1,191 @@
-"""Phase 1: HTTP reconnaissance — build a site map without a browser."""
+"""Phase 1: Reconnaissance — build a site map from the live browser DOM.
+
+Uses Playwright to extract links, headings, and interactive elements from
+the fully-rendered page (works with SPAs that return empty shells to HTTP).
+"""
 
 from __future__ import annotations
 
+import asyncio
 from urllib.parse import urljoin, urlparse
 
-import httpx
-from bs4 import BeautifulSoup
+from playwright.async_api import Page
 
 from akashic.models import PageMeta, SiteMap
 
 
-async def run_recon(
+async def run_browser_recon(
+    page: Page,
     root_url: str,
     *,
-    max_pages: int = 30,
-    max_depth: int = 2,
-    timeout: float = 10.0,
+    max_pages: int = 20,
+    max_depth: int = 1,
     verbose: bool = False,
-    cookies: list[dict] | None = None,
 ) -> SiteMap:
-    """Crawl a site via HTTP and return structured metadata.
+    """BFS-crawl using Playwright's rendered DOM.
 
-    If *cookies* are provided (e.g. from a Playwright browser context),
-    they are forwarded to the HTTP client so that the crawl sees the
-    authenticated app rather than the marketing/login page.
+    Navigates the *page* to discovered same-domain URLs, extracts metadata
+    from each, then returns the page to *root_url* when done.
     """
     parsed_root = urlparse(root_url)
     base_domain = parsed_root.hostname
 
     site_map = SiteMap(root_url=root_url)
 
-    # Build httpx cookie jar from browser cookies when available
-    jar = httpx.Cookies()
-    for c in cookies or []:
-        jar.set(c["name"], c["value"], domain=c.get("domain", ""))
+    visited: set[str] = set()
+    queue: list[tuple[str, int]] = [(root_url, 0)]
 
-    # Try robots.txt and sitemap.xml
-    async with httpx.AsyncClient(
-        follow_redirects=True,
-        timeout=timeout,
-        cookies=jar,
-        headers={"User-Agent": "Akashic/0.1 (product alignment scanner)"},
-    ) as client:
-        site_map.robots_txt = await _fetch_text(client, urljoin(root_url, "/robots.txt"))
-        site_map.sitemap_xml = await _fetch_text(client, urljoin(root_url, "/sitemap.xml"))
+    while queue and len(visited) < max_pages:
+        url, depth = queue.pop(0)
+        normalized = _normalize_url(url)
 
-        # BFS crawl
-        visited: set[str] = set()
-        queue: list[tuple[str, int]] = [(root_url, 0)]
+        if normalized in visited:
+            continue
+        if urlparse(url).hostname != base_domain:
+            continue
 
-        # Seed with sitemap URLs if available
-        if site_map.sitemap_xml:
-            for url in _extract_sitemap_urls(site_map.sitemap_xml, base_domain):
-                if url not in visited:
-                    queue.append((url, 1))
+        visited.add(normalized)
 
-        while queue and len(visited) < max_pages:
-            url, depth = queue.pop(0)
-            normalized = _normalize_url(url)
-
-            if normalized in visited:
-                continue
-            if urlparse(url).hostname != base_domain:
+        # Navigate (skip if already on this page)
+        if _normalize_url(page.url) != normalized:
+            try:
+                await page.goto(url, wait_until="domcontentloaded", timeout=15_000)
+                # Give JS a moment to render
+                await asyncio.sleep(1)
+            except Exception:
                 continue
 
-            visited.add(normalized)
+        page_meta = await _extract_page_meta(page, url)
+        if page_meta is None:
+            continue
 
-            page = await _fetch_page(client, url)
-            if page is None:
-                continue
+        site_map.pages.append(page_meta)
 
-            site_map.pages.append(page)
+        if depth < max_depth:
+            for link in page_meta.links:
+                abs_link = urljoin(url, link)
+                if (
+                    _normalize_url(abs_link) not in visited
+                    and urlparse(abs_link).hostname == base_domain
+                ):
+                    queue.append((abs_link, depth + 1))
 
-            # Queue discovered links
-            if depth < max_depth:
-                for link in page.links:
-                    abs_link = urljoin(url, link)
-                    if (
-                        _normalize_url(abs_link) not in visited
-                        and urlparse(abs_link).hostname == base_domain
-                    ):
-                        queue.append((abs_link, depth + 1))
+    # Return to starting page so the exploration agent picks up where recon left off
+    try:
+        await page.goto(root_url, wait_until="domcontentloaded", timeout=15_000)
+    except Exception:
+        pass
 
     return site_map
 
 
-async def _fetch_text(client: httpx.AsyncClient, url: str) -> str | None:
-    """Fetch a URL and return text content, or None on failure."""
+async def _extract_page_meta(page: Page, url: str) -> PageMeta | None:
+    """Extract metadata from the currently loaded Playwright page."""
     try:
-        resp = await client.get(url)
-        if resp.status_code == 200:
-            return resp.text
-    except httpx.HTTPError:
-        pass
-    return None
+        title = await page.title()
+    except Exception:
+        title = None
 
-
-async def _fetch_page(client: httpx.AsyncClient, url: str) -> PageMeta | None:
-    """Fetch a page and extract metadata."""
     try:
-        resp = await client.get(url)
-        if resp.status_code != 200:
-            return None
-    except httpx.HTTPError:
+        meta_description = await page.evaluate(
+            """() => {
+                const el = document.querySelector('meta[name="description"]');
+                return el ? el.getAttribute('content') : null;
+            }"""
+        )
+    except Exception:
+        meta_description = None
+
+    try:
+        data = await page.evaluate(
+            """() => {
+                const baseHost = location.hostname;
+
+                // Headings
+                const headings = Array.from(
+                    document.querySelectorAll('h1, h2, h3')
+                ).map(el => el.innerText.trim()).filter(Boolean).slice(0, 50);
+
+                // All same-domain links
+                const links = [];
+                const seen = new Set();
+                for (const a of document.querySelectorAll('a[href]')) {
+                    let href = a.getAttribute('href');
+                    if (!href || href.startsWith('#') || href.startsWith('mailto:')
+                        || href.startsWith('tel:') || href.startsWith('javascript:'))
+                        continue;
+                    // Resolve relative URLs
+                    try {
+                        const resolved = new URL(href, location.href);
+                        if (resolved.hostname !== baseHost) continue;
+                        href = resolved.pathname + resolved.search;
+                    } catch { continue; }
+                    if (!seen.has(href)) {
+                        seen.add(href);
+                        links.push(href);
+                    }
+                }
+
+                // Nav / header links with labels
+                const navLinks = [];
+                for (const container of document.querySelectorAll('nav, header, [role="navigation"]')) {
+                    for (const a of container.querySelectorAll('a[href]')) {
+                        const text = a.innerText.trim();
+                        if (text) navLinks.push(text);
+                    }
+                }
+
+                // Buttons
+                const buttonLabels = [];
+                for (const btn of document.querySelectorAll('button, [role="button"]')) {
+                    const text = btn.innerText.trim();
+                    if (text && text.length < 100) buttonLabels.push(text);
+                }
+                for (const inp of document.querySelectorAll('input[type="submit"]')) {
+                    const val = inp.value;
+                    if (val) buttonLabels.push(val);
+                }
+
+                // Form fields
+                const formFields = [];
+                for (const inp of document.querySelectorAll('input, select, textarea')) {
+                    const name = inp.name || inp.placeholder || inp.type;
+                    if (name && name !== 'hidden' && name !== 'submit')
+                        formFields.push(name);
+                }
+
+                // Image alt texts
+                const imageAlts = Array.from(document.querySelectorAll('img[alt]'))
+                    .map(img => img.alt).filter(Boolean).slice(0, 20);
+
+                // Body text snippet
+                let textSnippet = '';
+                if (document.body) {
+                    textSnippet = document.body.innerText.substring(0, 500);
+                }
+
+                return { headings, links, navLinks, buttonLabels, formFields, imageAlts, textSnippet };
+            }"""
+        )
+    except Exception:
         return None
-
-    content_type = resp.headers.get("content-type", "")
-    if "text/html" not in content_type:
-        return None
-
-    soup = BeautifulSoup(resp.text, "lxml")
-
-    title_tag = soup.find("title")
-    title = title_tag.get_text(strip=True) if title_tag else None
-
-    meta_desc_tag = soup.find("meta", attrs={"name": "description"})
-    meta_description = meta_desc_tag.get("content", "") if meta_desc_tag else None
-
-    headings = [
-        h.get_text(strip=True)
-        for h in soup.find_all(["h1", "h2", "h3"])
-    ]
-
-    # All internal links
-    links = []
-    for a in soup.find_all("a", href=True):
-        href = a["href"]
-        if href.startswith(("#", "mailto:", "tel:", "javascript:")):
-            continue
-        links.append(href)
-
-    # Nav / header links specifically
-    nav_links = []
-    for nav in soup.find_all(["nav", "header"]):
-        for a in nav.find_all("a", href=True):
-            nav_links.append(a.get_text(strip=True))
-
-    # Buttons
-    button_labels = [
-        btn.get_text(strip=True)
-        for btn in soup.find_all(["button"])
-        if btn.get_text(strip=True)
-    ]
-    # Also input type=submit
-    for inp in soup.find_all("input", attrs={"type": "submit"}):
-        val = inp.get("value", "")
-        if val:
-            button_labels.append(val)
-
-    # Form fields
-    form_fields = []
-    for form in soup.find_all("form"):
-        for inp in form.find_all(["input", "select", "textarea"]):
-            name = inp.get("name") or inp.get("placeholder") or inp.get("type", "")
-            if name and name not in ("hidden", "submit"):
-                form_fields.append(name)
-
-    # Image alt text
-    image_alt_texts = [
-        img.get("alt", "")
-        for img in soup.find_all("img")
-        if img.get("alt")
-    ]
-
-    # Body text snippet
-    body = soup.find("body")
-    text_snippet = ""
-    if body:
-        text = body.get_text(separator=" ", strip=True)
-        text_snippet = text[:500]
 
     return PageMeta(
         url=url,
         title=title,
         meta_description=meta_description,
-        headings=headings,
-        links=links,
-        nav_links=nav_links,
-        button_labels=button_labels,
-        form_fields=form_fields,
-        image_alt_texts=image_alt_texts,
-        text_snippet=text_snippet,
+        headings=data.get("headings", []),
+        links=data.get("links", []),
+        nav_links=data.get("navLinks", []),
+        button_labels=data.get("buttonLabels", []),
+        form_fields=data.get("formFields", []),
+        image_alt_texts=data.get("imageAlts", []),
+        text_snippet=data.get("textSnippet", ""),
     )
 
 
 def _normalize_url(url: str) -> str:
     """Normalize URL for deduplication."""
     parsed = urlparse(url)
-    # Strip fragment, trailing slash
     path = parsed.path.rstrip("/") or "/"
     return f"{parsed.scheme}://{parsed.hostname}{path}"
-
-
-def _extract_sitemap_urls(sitemap_xml: str, base_domain: str | None) -> list[str]:
-    """Extract URLs from a sitemap.xml."""
-    soup = BeautifulSoup(sitemap_xml, "lxml-xml")
-    urls = []
-    for loc in soup.find_all("loc"):
-        url = loc.get_text(strip=True)
-        if base_domain is None or urlparse(url).hostname == base_domain:
-            urls.append(url)
-    return urls

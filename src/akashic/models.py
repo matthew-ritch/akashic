@@ -37,6 +37,7 @@ class ExplorationAction(BaseModel):
     target: str | None = None  # URL or element description
     observation: str = ""  # agent's narrated observation
     screenshot_path: str | None = None
+    screenshot_url: str | None = None  # page URL when screenshot was taken
 
 
 class ExplorationLog(BaseModel):
@@ -127,6 +128,7 @@ class EmotionalRegister(BaseModel):
 class Source(BaseModel):
     detail: str  # brief evidence excerpt
     url: str = ""  # page URL where observed
+    screenshot: int | None = None  # screenshot number (1-based) if visual evidence
 
 
 class ImplicitSpec(BaseModel):

@@ -64,7 +64,8 @@ class BrowserTools:
             "name": "click",
             "description": (
                 "Click an element on the page by its text content or description. "
-                "Returns the page title and URL after clicking."
+                "If multiple elements match, you'll see a numbered list — retry with "
+                "the 'index' parameter (1-based) to pick which one."
             ),
             "input_schema": {
                 "type": "object",
@@ -73,13 +74,22 @@ class BrowserTools:
                         "type": "string",
                         "description": "The visible text of the element to click",
                     },
+                    "index": {
+                        "type": "integer",
+                        "description": "1-based index to pick when multiple elements match (from the numbered list in the ambiguity error)",
+                    },
                 },
                 "required": ["text"],
             },
         },
         {
             "name": "type_text",
-            "description": "Type text into an input field identified by its placeholder, label, or name.",
+            "description": (
+                "Type text into a standard form input/textarea identified by its "
+                "placeholder, label, or name. For rich-text editors or contenteditable "
+                "areas (shown as [editor] in list_elements), click the element first "
+                "then use keyboard_type instead."
+            ),
             "input_schema": {
                 "type": "object",
                 "properties": {
@@ -93,6 +103,28 @@ class BrowserTools:
                     },
                 },
                 "required": ["field", "text"],
+            },
+        },
+        {
+            "name": "keyboard_type",
+            "description": (
+                "Type text via the keyboard into whatever element currently has focus. "
+                "Use this after clicking on a rich-text editor, contenteditable area, "
+                "or any non-standard input. Click the target element first to focus it."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "text": {
+                        "type": "string",
+                        "description": "The text to type",
+                    },
+                    "submit": {
+                        "type": "boolean",
+                        "description": "Press Enter after typing (default: false)",
+                    },
+                },
+                "required": ["text"],
             },
         },
         {
@@ -150,15 +182,20 @@ class BrowserTools:
         {
             "name": "press_key",
             "description": (
-                "Press a keyboard key. Use 'Escape' to close modals/dropdowns, "
-                "'Enter' to submit forms, 'Tab' to move focus."
+                "Press a keyboard key or key combination. Use 'Escape' to close "
+                "modals/dropdowns, 'Enter' to submit forms, 'Tab' to move focus. "
+                "Supports modifier combos like 'Meta+k', 'Control+a', 'Shift+Enter'."
             ),
             "input_schema": {
                 "type": "object",
                 "properties": {
                     "key": {
                         "type": "string",
-                        "description": "Key name: Escape, Enter, Tab, ArrowDown, ArrowUp, Space",
+                        "description": (
+                            "Key name or combo. Single keys: Escape, Enter, Tab, Space, "
+                            "ArrowDown, ArrowUp, Backspace. "
+                            "Combos: Meta+k, Control+a, Shift+Enter, Alt+Tab"
+                        ),
                     },
                 },
                 "required": ["key"],
@@ -235,6 +272,7 @@ class BrowserTools:
             "navigate": self._navigate,
             "click": self._click,
             "type_text": self._type_text,
+            "keyboard_type": self._keyboard_type,
             "extract_text": self._extract_text,
             "list_elements": self._list_elements,
             "scroll": self._scroll,
@@ -325,6 +363,7 @@ class BrowserTools:
 
     async def _click(self, inp: dict) -> dict:
         text = inp["text"]
+        pick_index = inp.get("index")  # 1-based index for disambiguation
 
         # 2-strike rule: if we've failed on this exact text twice, block further attempts
         failure_count = self._click_failures.get(text, 0)
@@ -340,7 +379,7 @@ class BrowserTools:
                 ),
             }
 
-        async def _resolve_locator(text: str):
+        async def _resolve_locator(text: str, pick_index: int | None = None):
             """Find a unique locator or raise with details about ambiguity."""
             locator = self._page.get_by_role("link", name=text)
             if await locator.count() == 0:
@@ -352,6 +391,13 @@ class BrowserTools:
             if count == 0:
                 return None, f"No element found with text: '{text}'. Check the interactive elements list for exact text."
             if count > 1:
+                # If the agent specified an index, use it to disambiguate
+                if pick_index is not None:
+                    idx = pick_index - 1  # convert to 0-based
+                    if 0 <= idx < count:
+                        return locator.nth(idx), None
+                    return None, f"Index {pick_index} out of range (1-{count})."
+
                 # Gather the visible text and href of each match to help the agent pick
                 previews = []
                 for i in range(min(count, 5)):
@@ -368,13 +414,13 @@ class BrowserTools:
                         previews.append(f"  {i+1}. (could not read text)")
                 msg = (
                     f"Ambiguous: '{text}' matched {count} elements. "
-                    f"Use more specific text or navigate() to a URL. Matches:\n" + "\n".join(previews)
+                    f"Retry with index parameter to pick one:\n" + "\n".join(previews)
                 )
                 return None, msg
             return locator, None
 
         try:
-            locator, err = await _resolve_locator(text)
+            locator, err = await _resolve_locator(text, pick_index)
             if err:
                 self._click_failures[text] = failure_count + 1
                 return {"type": "text", "text": err}
@@ -408,7 +454,7 @@ class BrowserTools:
             pass
 
         try:
-            locator, err = await _resolve_locator(text)
+            locator, err = await _resolve_locator(text, pick_index)
             if err:
                 self._click_failures[text] = failure_count + 1
                 return {"type": "text", "text": err}
@@ -444,7 +490,7 @@ class BrowserTools:
                 dismissed = await self._dismiss_blocking_overlay()
                 if dismissed:
                     try:
-                        locator, err = await _resolve_locator(text)
+                        locator, err = await _resolve_locator(text, pick_index)
                         if not err and locator:
                             await locator.first.click(timeout=5000)
                             await self._page.wait_for_timeout(800)
@@ -488,7 +534,7 @@ class BrowserTools:
                 locator = self._page.locator(f'[name="{field}"]')
 
             if await locator.count() == 0:
-                return {"type": "text", "text": f"No input found: {field}"}
+                return {"type": "text", "text": f"No input found: {field}. If this is a rich-text editor or contenteditable area, click it first then use keyboard_type instead."}
 
             await locator.first.fill(text)
         except Exception as e:
@@ -499,6 +545,26 @@ class BrowserTools:
         diff = self._dom_diff(self._last_page_text, text_after)
         self._last_page_text = text_after
         result = f"Typed into {field}. Now at: {self._page.url}"
+        if diff:
+            result += f"\n\n{diff}"
+        result += "\n\n" + await self._get_page_context()
+        return {"type": "text", "text": result}
+
+    async def _keyboard_type(self, inp: dict) -> dict:
+        text = inp["text"]
+        submit = inp.get("submit", False)
+        try:
+            await self._page.keyboard.type(text, delay=30)
+            if submit:
+                await self._page.keyboard.press("Enter")
+        except Exception as e:
+            return {"type": "text", "text": f"keyboard_type failed: {e}"}
+
+        await self._page.wait_for_timeout(500)
+        text_after = await self._page.inner_text("body")
+        diff = self._dom_diff(self._last_page_text, text_after)
+        self._last_page_text = text_after
+        result = f"Typed via keyboard. Now at: {self._page.url}"
         if diff:
             result += f"\n\n{diff}"
         result += "\n\n" + await self._get_page_context()
@@ -526,15 +592,19 @@ class BrowserTools:
                 const rect = el.getBoundingClientRect();
                 return rect.width > 0 && rect.height > 0;
             }
+            function label(el) {
+                return (el.innerText || el.value || '').trim().substring(0, 80)
+                    || el.getAttribute('aria-label') || el.getAttribute('title') || '';
+            }
             const results = [];
             document.querySelectorAll('a[href]').forEach(el => {
                 if (!isVisible(el)) return;
-                const text = el.innerText.trim().substring(0, 80);
+                const text = label(el);
                 if (text) results.push({type: 'link', text, href: el.href});
             });
             document.querySelectorAll('button, [role="button"], input[type="submit"]').forEach(el => {
                 if (!isVisible(el)) return;
-                const text = (el.innerText || el.value || '').trim().substring(0, 80);
+                const text = label(el);
                 if (text) results.push({type: 'button', text});
             });
             document.querySelectorAll('input:not([type="hidden"]):not([type="submit"]), textarea, select').forEach(el => {
@@ -542,7 +612,13 @@ class BrowserTools:
                 const label = el.placeholder || el.name || el.type || '';
                 results.push({type: 'input', label: label.substring(0, 80)});
             });
-            return results.slice(0, 50);
+            document.querySelectorAll('[contenteditable="true"]').forEach(el => {
+                if (!isVisible(el)) return;
+                const label = el.getAttribute('aria-label') || el.getAttribute('data-placeholder') || el.getAttribute('role') || 'editor';
+                const text = el.innerText.trim().substring(0, 40);
+                results.push({type: 'editor', label: label.substring(0, 80), text});
+            });
+            return results.slice(0, 60);
         }""")
 
         lines = []
@@ -553,6 +629,9 @@ class BrowserTools:
                 lines.append(f"  [button] {el['text']}")
             elif el["type"] == "input":
                 lines.append(f"  [input] {el['label']}")
+            elif el["type"] == "editor":
+                preview = f" — \"{el['text']}\"" if el.get('text') else ""
+                lines.append(f"  [editor] {el['label']}{preview}")
 
         return {
             "type": "text",
@@ -601,6 +680,7 @@ class BrowserTools:
             "type": "base64",
             "media_type": "image/png",
             "data": b64,
+            "_path": str(filepath),
         })
         if len(self._screenshot_data) > 5:
             self._screenshot_data.pop(0)
@@ -613,13 +693,27 @@ class BrowserTools:
                 "data": b64,
             },
             "path": str(filepath),
+            "url": current_url,
         }
 
     async def _press_key(self, inp: dict) -> dict:
         key = inp["key"]
-        allowed = {"Escape", "Enter", "Tab", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Space"}
-        if key not in allowed:
-            return {"type": "text", "text": f"Key '{key}' not allowed. Use one of: {', '.join(sorted(allowed))}"}
+        # Validate each part of the combo (e.g. "Meta+k" → ["Meta", "k"])
+        allowed_modifiers = {"Meta", "Control", "Alt", "Shift"}
+        allowed_keys = {
+            "Escape", "Enter", "Tab", "ArrowDown", "ArrowUp",
+            "ArrowLeft", "ArrowRight", "Space", "Backspace", "Delete",
+        }
+        parts = key.split("+")
+        final_key = parts[-1]
+        modifiers = parts[:-1]
+        # Allow single characters (a-z, 0-9, etc.) as the final key
+        valid = (
+            all(m in allowed_modifiers for m in modifiers)
+            and (final_key in allowed_keys or final_key in allowed_modifiers or len(final_key) == 1)
+        )
+        if not valid:
+            return {"type": "text", "text": f"Key '{key}' not allowed. Use combos like Meta+k, Control+a, or single keys like Escape, Enter, Tab."}
         await self._page.keyboard.press(key)
         await self._page.wait_for_timeout(400)
         text_after = await self._page.inner_text("body")

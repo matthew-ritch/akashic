@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from rich.console import Console
 from rich.text import Text
@@ -235,22 +236,39 @@ _HTML_TEMPLATE = """\
     line-height: 1.45;
     padding: 8px 12px;
     border-radius: 6px;
-    max-width: 340px;
+    max-width: 380px;
     min-width: 180px;
     width: max-content;
     box-shadow: 0 4px 16px rgba(0,0,0,0.22);
     z-index: 1000;
     pointer-events: none;
     white-space: normal;
+    transition: opacity 0.08s ease;
+  }}
+  .cite-popup img {{
+    display: block;
+    max-width: 340px;
+    border-radius: 4px;
+    margin-top: 6px;
   }}
   .cite-popup::after {{
     content: '';
     position: absolute;
     top: 100%;
-    left: 50%;
+    left: var(--arrow-left, 50%);
     transform: translateX(-50%);
     border: 5px solid transparent;
     border-top-color: #1a1a1a;
+  }}
+  .cite-popup.below {{
+    bottom: auto;
+    top: calc(100% + 6px);
+  }}
+  .cite-popup.below::after {{
+    top: auto;
+    bottom: 100%;
+    border-top-color: transparent;
+    border-bottom-color: #1a1a1a;
   }}
   .sources {{
     font-size: 13px;
@@ -298,6 +316,13 @@ _HTML_TEMPLATE = """\
     border-bottom: 1px solid rgba(0,0,0,0.04);
   }}
   .stack tr:last-child td {{ border-bottom: none; }}
+  .swatch {{
+    display: inline-block;
+    width: 12px; height: 12px;
+    border-radius: 3px;
+    vertical-align: middle;
+    border: 1px solid rgba(0,0,0,0.15);
+  }}
 
   /* Cog walkthrough grid */
   .cw {{
@@ -467,13 +492,46 @@ _HTML_TEMPLATE = """\
 <script>
 (function() {{
   let popup = null;
+  function clamp(a) {{
+    if (!popup) return;
+    // Reset positioning before measuring
+    popup.classList.remove('below');
+    popup.style.left = '';
+    popup.style.transform = '';
+    // Flip below if clipped at top
+    const r = popup.getBoundingClientRect();
+    if (r.top < 0) popup.classList.add('below');
+    // Nudge horizontally if clipped at edges
+    const r2 = popup.getBoundingClientRect();
+    if (r2.left < 8) {{
+      popup.style.left = '0';
+      popup.style.transform = 'translateX(' + (8 - r2.left) + 'px)';
+      popup.style.setProperty('--arrow-left', (a.getBoundingClientRect().left - popup.getBoundingClientRect().left + a.offsetWidth / 2) + 'px');
+    }} else if (r2.right > window.innerWidth - 8) {{
+      const shift = r2.right - window.innerWidth + 8;
+      popup.style.left = '0';
+      popup.style.transform = 'translateX(-' + (r2.width / 2 + shift) + 'px)';
+      popup.style.setProperty('--arrow-left', (a.getBoundingClientRect().left - popup.getBoundingClientRect().left + a.offsetWidth / 2) + 'px');
+    }}
+    popup.style.opacity = '1';
+  }}
   function show(a) {{
     const detail = a.getAttribute('data-detail');
     if (!detail) return;
     popup = document.createElement('span');
     popup.className = 'cite-popup';
+    popup.style.opacity = '0';
     popup.textContent = detail;
+    const thumb = a.getAttribute('data-thumb');
+    if (thumb) {{
+      const img = document.createElement('img');
+      img.src = thumb;
+      img.alt = 'Screenshot';
+      img.onload = function() {{ clamp(a); }};
+      popup.appendChild(img);
+    }}
     a.closest('.cite').appendChild(popup);
+    clamp(a);
   }}
   function hide() {{
     if (popup) {{ popup.remove(); popup = null; }}
@@ -499,8 +557,26 @@ def _html_escape(text: str) -> str:
 _CITE_RE = re.compile(r"\[(\d+)\]")
 
 
-def _cite(text: str, sources: list | None = None) -> str:
+def _build_thumb_map(sources: list, screenshot_paths: list[str]) -> dict[int, str]:
+    """Map citation number → relative screenshot path using LLM-assigned screenshot numbers.
+
+    Each screenshot appears at most once — the first source referencing it wins.
+    """
+    result: dict[int, str] = {}
+    used: set[int] = set()
+    for i, src in enumerate(sources, 1):
+        ss_num = getattr(src, "screenshot", None)
+        if ss_num and 1 <= ss_num <= len(screenshot_paths) and ss_num not in used:
+            used.add(ss_num)
+            fname = Path(screenshot_paths[ss_num - 1]).name
+            result[i] = f"screenshots/{fname}"
+    return result
+
+
+def _cite(text: str, sources: list | None = None, thumb_citations: dict[int, str] | None = None) -> str:
     """Convert [N] citation markers to superscript links with popover data."""
+    tc = thumb_citations or {}
+
     def _repl(m: re.Match) -> str:
         n = int(m.group(1))
         if sources and 1 <= n <= len(sources):
@@ -508,9 +584,12 @@ def _cite(text: str, sources: list | None = None) -> str:
             detail_attr = _html_escape(src.detail).replace("'", "&#39;")
             href = _html_escape(src.url) if src.url else f"#src-{n}"
             target = ' target="_blank" rel="noopener"' if src.url else ''
+            thumb = tc.get(n, "")
+            thumb_attr = f" data-thumb='{_html_escape(thumb)}'" if thumb else ""
+            icon = "▣" if thumb else ""
             return (
                 f'<sup class="cite">'
-                f'<a href="{href}"{target} data-detail=\'{detail_attr}\'>[{n}]</a>'
+                f'<a href="{href}"{target} data-detail=\'{detail_attr}\'{thumb_attr}>[{icon}{n}]</a>'
                 f'</sup>'
             )
         return f'<sup class="cite"><a href="#src-{n}">[{n}]</a></sup>'
@@ -539,7 +618,7 @@ def _html_flags(flags: list[str]) -> str:
     return f'<div class="flags">{items}</div>'
 
 
-def render_html_report(spec: ImplicitSpec, meta: ScanMeta) -> str:
+def render_html_report(spec: ImplicitSpec, meta: ScanMeta, screenshot_paths: list[str] | None = None) -> str:
     """Render a standalone HTML report in a clean typographic style."""
     from urllib.parse import urlparse
 
@@ -582,8 +661,11 @@ def render_html_report(spec: ImplicitSpec, meta: ScanMeta) -> str:
             rows += f"<tr><td>{_html_escape(f.feature)}</td><td>{_html_escape(f.prominence)}</td><td>{clicks}</td><td>{kano}</td></tr>"
         sec3 += _html_field("Feature Stack", f'<table class="stack">{rows}</table>')
     if spec.value_hierarchy.color_semantics:
-        parts = " · ".join(f"{_html_escape(c)} = {_html_escape(m)}" for c, m in spec.value_hierarchy.color_semantics.items())
-        sec3 += _html_field("Colors", parts)
+        c_rows = "<tr><th>Color</th><th>Meaning</th></tr>"
+        for c, m in spec.value_hierarchy.color_semantics.items():
+            swatch = f'<span class="swatch" style="background:{_html_escape(c)}"></span> '
+            c_rows += f"<tr><td>{swatch}{_html_escape(c)}</td><td>{_html_escape(m)}</td></tr>"
+        sec3 += _html_field("Colors", f'<table class="stack">{c_rows}</table>')
     sec3 += _html_flags(spec.value_hierarchy.flags)
 
     # §4 Workflows
@@ -638,8 +720,9 @@ def render_html_report(spec: ImplicitSpec, meta: ScanMeta) -> str:
 
     # Apply citation markers [N] → superscript links with popover data
     src_list = spec.sources or []
+    thumb_citations = _build_thumb_map(src_list, screenshot_paths or []) if screenshot_paths else {}
     sec1, sec2, sec3, sec4, sec5, sec6 = (
-        _cite(s, src_list) for s in (sec1, sec2, sec3, sec4, sec5, sec6)
+        _cite(s, src_list, thumb_citations) for s in (sec1, sec2, sec3, sec4, sec5, sec6)
     )
 
     # Sources section
