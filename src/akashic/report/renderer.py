@@ -36,6 +36,8 @@ def render_cli_output(result: dict, console: Console) -> None:
     # §2 Target User
     _section_header(console, "§2 TARGET USER")
     _field(console, "Persona", spec.target_user.role)
+    if spec.target_user.work_context:
+        _field(console, "Context", spec.target_user.work_context)
     _field(console, "Tech level", spec.target_user.tech_level)
     if spec.target_user.terms_present:
         recognized = ", ".join(spec.target_user.terms_recognized[:5])
@@ -112,7 +114,8 @@ def _field(console: Console, label: str, value: str) -> None:
 
 def _flags(console: Console, flags: list[str]) -> None:
     for flag in flags:
-        console.print(f"                    [yellow]⚠ {flag}[/yellow]")
+        text = flag.lstrip("⚠ ").strip()
+        console.print(f"                    [yellow]⚠ {text}[/yellow]")
 
 
 # ── HTML report ─────────────────────────────────────────────────────────
@@ -529,7 +532,10 @@ def _html_field(label: str, value: str, note: str = "") -> str:
 def _html_flags(flags: list[str]) -> str:
     if not flags:
         return ""
-    items = "".join(f'<div class="flag">⚠ {_html_escape(f)}</div>' for f in flags)
+    items = "".join(
+        f'<div class="flag">⚠ {_html_escape(f.lstrip("⚠ ").strip())}</div>'
+        for f in flags
+    )
     return f'<div class="flags">{items}</div>'
 
 
@@ -549,6 +555,8 @@ def render_html_report(spec: ImplicitSpec, meta: ScanMeta) -> str:
 
     # §2 Target User
     sec2 = _html_field("Role", _html_escape(spec.target_user.role))
+    if spec.target_user.work_context:
+        sec2 += _html_field("Work Context", _html_escape(spec.target_user.work_context))
     sec2 += _html_field("Tech Level", _html_escape(spec.target_user.tech_level))
     sec2 += _html_field("Domain", _html_escape(spec.target_user.domain))
     if spec.target_user.reading_level:
@@ -599,6 +607,8 @@ def render_html_report(spec: ImplicitSpec, meta: ScanMeta) -> str:
             cw += f'<div class="{cls.get(step.will_notice, "")}">{_html_escape(step.will_notice)}</div>'
             cw += f'<div class="{cls.get(step.will_connect, "")}">{_html_escape(step.will_connect)}</div>'
             cw += f'<div class="{cls.get(step.will_see_progress, "")}">{_html_escape(step.will_see_progress)}</div>'
+            if step.reason:
+                cw += f'<div class="cw-reason" style="grid-column: 1 / -1; font-size: 12px; opacity: 0.6; padding: 0 0 6px 12px;">{_html_escape(step.reason)}</div>'
         cw += "</div>"
         sec4 += _html_field("Cognitive Walkthrough", cw)
     if spec.workflows.friction_map:

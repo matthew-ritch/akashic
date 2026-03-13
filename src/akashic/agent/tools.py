@@ -37,6 +37,9 @@ class BrowserTools:
         self._screenshot_count = 0
         self._debug = debug
         self._last_page_text: str = ""  # for DOM diffing
+        self._click_failures: dict[str, int] = {}  # text -> consecutive failure count
+        self._screenshot_urls: list[str] = []  # URLs where screenshots were taken
+        self._screenshot_data: list[dict] = []  # base64 screenshots for synthesis
         self._http_client = httpx.AsyncClient(
             follow_redirects=True,
             timeout=15.0,
@@ -294,8 +297,48 @@ class BrowserTools:
         result += "\n\n" + await self._get_page_context()
         return {"type": "text", "text": result}
 
+    async def _dismiss_blocking_overlay(self) -> bool:
+        """Try to dismiss any blocking overlay/modal/tooltip via Escape.
+
+        Returns True if something was dismissed.
+        """
+        try:
+            dismissed = await self._page.evaluate("""() => {
+                const selectors = [
+                    '[role="dialog"]', '[role="alertdialog"]', '[role="tooltip"]',
+                    '[data-overlay]', '.modal', '.popup', '.popover',
+                    '[aria-modal="true"]',
+                ];
+                for (const sel of selectors) {
+                    const el = document.querySelector(sel);
+                    if (el && el.offsetParent !== null) return true;
+                }
+                return false;
+            }""")
+            if dismissed:
+                await self._page.keyboard.press("Escape")
+                await self._page.wait_for_timeout(400)
+                return True
+        except Exception:
+            pass
+        return False
+
     async def _click(self, inp: dict) -> dict:
         text = inp["text"]
+
+        # 2-strike rule: if we've failed on this exact text twice, block further attempts
+        failure_count = self._click_failures.get(text, 0)
+        if failure_count >= 2:
+            self._click_failures.pop(text, None)  # reset for future
+            el_result = await self._list_elements({})
+            return {
+                "type": "text",
+                "text": (
+                    f"BLOCKED: 2 consecutive failures clicking '{text}'. "
+                    f"Use navigate() with a URL from the interactive elements list instead.\n\n"
+                    f"{el_result.get('text', '')}"
+                ),
+            }
 
         async def _resolve_locator(text: str):
             """Find a unique locator or raise with details about ambiguity."""
@@ -333,6 +376,7 @@ class BrowserTools:
         try:
             locator, err = await _resolve_locator(text)
             if err:
+                self._click_failures[text] = failure_count + 1
                 return {"type": "text", "text": err}
 
             url_before = self._page.url
@@ -357,6 +401,7 @@ class BrowserTools:
             if diff:
                 parts.append(diff)
             parts.append(context)
+            self._click_failures.pop(text, None)  # success — reset
             return {"type": "text", "text": "\n\n".join(parts)}
         except Exception:
             # No new tab — normal same-tab navigation
@@ -365,6 +410,7 @@ class BrowserTools:
         try:
             locator, err = await _resolve_locator(text)
             if err:
+                self._click_failures[text] = failure_count + 1
                 return {"type": "text", "text": err}
 
             # Snapshot state before click
@@ -393,8 +439,34 @@ class BrowserTools:
             else:
                 note = " (no visible change)"
         except Exception as e:
+            # Click timed out — try dismissing a blocking overlay and retry once
+            if "Timeout" in str(e):
+                dismissed = await self._dismiss_blocking_overlay()
+                if dismissed:
+                    try:
+                        locator, err = await _resolve_locator(text)
+                        if not err and locator:
+                            await locator.first.click(timeout=5000)
+                            await self._page.wait_for_timeout(800)
+                            text_after = await self._page.inner_text("body")
+                            diff = self._dom_diff(self._last_page_text, text_after)
+                            self._last_page_text = text_after
+                            self._click_failures.pop(text, None)
+                            context = await self._get_page_context()
+                            parts = [
+                                f"Clicked: {text} (after dismissing dialog)",
+                                f"Now at: {self._page.url}\nTitle: {await self._page.title()}",
+                            ]
+                            if diff:
+                                parts.append(diff)
+                            parts.append(context)
+                            return {"type": "text", "text": "\n\n".join(parts)}
+                    except Exception:
+                        pass
+            self._click_failures[text] = failure_count + 1
             return {"type": "text", "text": f"Click failed: {e}"}
 
+        self._click_failures.pop(text, None)  # success — reset
         context = await self._get_page_context()
         parts = [
             f"Clicked: {text}{note}",
@@ -422,7 +494,15 @@ class BrowserTools:
         except Exception as e:
             return {"type": "text", "text": f"Type failed: {e}"}
 
-        return {"type": "text", "text": f"Typed into {field}"}
+        await self._page.wait_for_timeout(400)
+        text_after = await self._page.inner_text("body")
+        diff = self._dom_diff(self._last_page_text, text_after)
+        self._last_page_text = text_after
+        result = f"Typed into {field}. Now at: {self._page.url}"
+        if diff:
+            result += f"\n\n{diff}"
+        result += "\n\n" + await self._get_page_context()
+        return {"type": "text", "text": result}
 
     async def _extract_text(self, _inp: dict) -> dict:
         text = await self._page.inner_text("body")
@@ -494,6 +574,10 @@ class BrowserTools:
         screenshot_bytes = await self._page.screenshot(full_page=False)
         filepath.write_bytes(screenshot_bytes)
 
+        # Track URL for diversity enforcement
+        current_url = self._page.url
+        self._screenshot_urls.append(current_url)
+
         # Track the domain we're actually on (handles redirects)
         from urllib.parse import urlparse as _urlparse
         current_host = _urlparse(self._page.url).hostname
@@ -511,6 +595,16 @@ class BrowserTools:
             screenshot_bytes = buf.getvalue()
 
         b64 = base64.standard_b64encode(screenshot_bytes).decode("ascii")
+
+        # Store for synthesis (keep up to 5 most recent)
+        self._screenshot_data.append({
+            "type": "base64",
+            "media_type": "image/png",
+            "data": b64,
+        })
+        if len(self._screenshot_data) > 5:
+            self._screenshot_data.pop(0)
+
         return {
             "type": "image",
             "source": {
@@ -582,6 +676,21 @@ class BrowserTools:
         return "\n\n".join(parts)
 
     async def _done(self, inp: dict) -> dict:
+        # Enforce minimum screenshot diversity: need 3+ screenshots on distinct URLs
+        from urllib.parse import urlparse as _urlparse
+        unique_hosts_paths = {
+            (_urlparse(u).hostname, _urlparse(u).path) for u in self._screenshot_urls
+        }
+        if len(unique_hosts_paths) < 3:
+            return {
+                "type": "text",
+                "text": (
+                    f"Cannot finish yet: you have {self._screenshot_count} screenshot(s) "
+                    f"across {len(unique_hosts_paths)} unique page(s), but need at least 3 "
+                    f"screenshots on 3 different pages. Take a screenshot on a page you "
+                    f"haven't captured yet, then call done() again."
+                ),
+            }
         return {"type": "text", "text": f"Exploration complete. {inp.get('summary', '')}"}
 
 
@@ -594,6 +703,11 @@ class BrowserTools:
     @property
     def screenshot_count(self) -> int:
         return self._screenshot_count
+
+    @property
+    def screenshot_data(self) -> list[dict]:
+        """Base64 screenshot data for passing to synthesis."""
+        return self._screenshot_data
 
     # ── curl & shell ──
 

@@ -5,3 +5,6 @@ __pycache__/
 .env
 *.egg-info/
 dist/
+*.md 
+!readme.md
+.DS_Store

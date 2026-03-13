@@ -54,7 +54,7 @@ class ScanConfig:
     llm_base_url: str | None = None
     output_dir: str = "/data/scans" if os.path.isdir("/data") else "scans"
     report_port: int = 4040
-    max_exploration_steps: int = 40
+    max_exploration_steps: int = 30
     verbose: bool = False
     debug: bool = False
     extra_instruction: str | None = None

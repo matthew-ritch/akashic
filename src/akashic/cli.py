@@ -289,7 +289,7 @@ async def _run_scan(config: ScanConfig, scan_dir: Path) -> dict:
             if line:
                 console.print(f"  │  [italic dim]{line[:120]}{'...' if len(line) > 120 else ''}[/italic dim]")
 
-    exploration_log, exploration_transcript, site_map = await run_exploration(
+    exploration_log, exploration_transcript, site_map, screenshot_data = await run_exploration(
         config=config,
         screenshots_dir=scan_dir / "screenshots",
         on_step=_on_step,
@@ -316,6 +316,7 @@ async def _run_scan(config: ScanConfig, scan_dir: Path) -> dict:
         site_map=site_map,
         exploration_transcript=exploration_transcript,
         screenshots_dir=scan_dir / "screenshots",
+        screenshot_data=screenshot_data,
     )
 
     # Save spec

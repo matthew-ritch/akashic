@@ -35,7 +35,11 @@ Examples: "Minimize the time it takes to triage incoming support tickets across 
 "Increase the accuracy of project status visibility for team leads". Be specific to what the UI \
 actually emphasizes — not a generic category like "increase productivity".
 - **description**: One-sentence description of what this product does
-- **anti_goals**: 3-5 things this product is explicitly NOT (infer from UI)
+- **anti_goals**: 3-5 things this product is explicitly NOT (infer from UI). Each anti-goal \
+should be something a user might EXPECT this product to do, but the UI clearly signals it does \
+NOT prioritize. Be specific about what UI evidence shows. Example: "NOT a quick-capture tool — \
+no mobile-first input, no quick-add shortcut, every action requires navigating context-heavy sidebar." \
+Avoid generic anti-goals like "NOT a simple X".
 - **flags**: Any ⚠ observations about unclear identity
 
 ### 2. Target User
@@ -53,16 +57,17 @@ actually emphasizes — not a generic category like "increase productivity".
 - **per_page**: For each key page: `page`, `primary_element`, `user_action`
 - **feature_stack**: Features ordered by prominence. Each entry: `feature` (string name), \
 `prominence` (high/med/low), `clicks_from_home` (integer), `kano` (must-have / performance / delighter)
-- **color_semantics**: What colors mean in the UI (e.g. {{"green": "success/active", "red": "error/destructive", "blue": "primary action"}}). \
-If screenshots were provided, reference the actual colors you observed. If no visual data is available, state that.
+- **color_semantics**: What colors mean in the UI. If screenshots were provided, reference \
+the actual colors you observed — e.g. {{"green": "success/complete status", "blue": "primary action buttons", \
+"gray": "disabled/secondary"}}. Describe at least 3 colors and their semantic meaning.
 - **flags**: Priority inversions, mismatches between visual weight and importance
 
 ### 4. Workflows
 - **journeys**: Top 3 user journeys. Per journey: `name`, `steps` (list of strings), `success_state`
 - **cog_walkthrough**: A flat list of step evaluations across all journeys. Each entry: \
 `step` (string), `will_try` (Pass/Friction/Fail), `will_notice`, `will_connect`, `will_see_progress`. \
-For any Friction or Fail rating, add a `reason` field (1 sentence) explaining what you observed that \
-caused the friction — e.g. "Button label says 'New' but opens agent creator, not task creator".
+Only include a `reason` field for Friction or Fail ratings (1 sentence explaining what you observed). \
+Omit `reason` entirely for Pass ratings.
 - **friction_map**: A JSON object mapping step name to friction level. Example: `{{"Sign up": "zero", "Create project": "guided-only"}}`. Values: zero / acceptable / guided-only
 - **flags**: Dead ends, confusing flows, missing affordances
 
@@ -81,6 +86,56 @@ Example: "Like having a dashboard that quietly surfaces what needs attention wit
 - **does_not_feel_like**: What it explicitly does NOT feel like — contrast with a named competing paradigm. \
 Example: "Does not feel like a blank canvas (Google Docs) — every page has structure pre-applied."
 - **flags**: Emotional mismatches, anxiety-inducing patterns
+
+## Output Structure
+Return a JSON object with this exact structure (fill all fields):
+```
+{{
+  "product_identity": {{
+    "jtbd": "...",
+    "description": "...",
+    "anti_goals": ["NOT ..."],
+    "flags": ["⚠ ..."]
+  }},
+  "target_user": {{
+    "role": "...",
+    "work_context": "...",
+    "tech_level": "...",
+    "domain": "...",
+    "reading_level": "...",
+    "terms_recognized": ["..."],
+    "terms_present": ["..."],
+    "flags": ["⚠ ..."]
+  }},
+  "value_hierarchy": {{
+    "value_prop": "...",
+    "per_page": [{{"page": "...", "primary_element": "...", "user_action": "..."}}],
+    "feature_stack": [{{"feature": "...", "prominence": "high", "clicks_from_home": 0, "kano": "must-have"}}],
+    "color_semantics": {{"green": "...", "blue": "...", "gray": "..."}},
+    "flags": ["⚠ ..."]
+  }},
+  "workflows": {{
+    "journeys": [{{"name": "...", "steps": ["..."], "success_state": "..."}}],
+    "cog_walkthrough": [{{"step": "...", "will_try": "Pass", "will_notice": "Pass", "will_connect": "Pass", "will_see_progress": "Pass"}}],
+    "friction_map": {{"step name": "zero"}},
+    "flags": ["⚠ ..."]
+  }},
+  "onboarding": {{
+    "first_minute": "...",
+    "time_to_value": "...",
+    "time_to_value_clicks": 0,
+    "assessment": "...",
+    "flags": ["⚠ ..."]
+  }},
+  "emotional_register": {{
+    "primary_emotion": "...",
+    "feels_like": "...",
+    "does_not_feel_like": "...",
+    "flags": ["⚠ ..."]
+  }},
+  "sources": [{{"detail": "...", "url": "..."}}]
+}}
+```
 
 ## Citations
 Every factual claim MUST have inline citation markers referencing your evidence. Use \
@@ -140,6 +195,7 @@ async def synthesize_spec(
     site_map: SiteMap,
     exploration_transcript: str,
     screenshots_dir: Path,
+    screenshot_data: list[dict] | None = None,
 ) -> ImplicitSpec:
     """Make a single LLM call to synthesize the implicit spec from exploration data."""
     llm = create_llm_client(
@@ -152,7 +208,7 @@ async def synthesize_spec(
         persona_description=config.persona_description,
     )
 
-    user_content = f"""\
+    user_text = f"""\
 ## Site Map (from HTTP recon)
 {_format_site_map(site_map)}
 
@@ -161,6 +217,23 @@ async def synthesize_spec(
 
 Based on the site map and your exploration transcript above, produce the implicit spec as a JSON object \
 matching the schema. Remember: report only what the UI actually communicates, not what you think it should be."""
+
+    # Build multimodal user message with screenshots if available
+    if screenshot_data:
+        user_content: list[dict] = []
+        # Include up to 5 screenshots as image blocks
+        for i, img_data in enumerate(screenshot_data[:5]):
+            user_content.append({
+                "type": "image",
+                "source": img_data,
+            })
+            user_content.append({
+                "type": "text",
+                "text": f"[Screenshot {i + 1} from exploration]",
+            })
+        user_content.append({"type": "text", "text": user_text})
+    else:
+        user_content = user_text  # type: ignore[assignment]
 
     response = await llm.chat(
         model=config.llm_model,
@@ -185,13 +258,13 @@ matching the schema. Remember: report only what the UI actually communicates, no
     spec_data = _extract_json(raw_text)
     if spec_data is None:
         logger.warning("Initial JSON extraction failed, asking LLM to fix")
-        # Ask the model to fix its own output
+        # Ask the model to fix its own output (text-only to save tokens)
         fix_response = await llm.chat(
             model=config.llm_model,
             max_tokens=4096,
             system="Return only a valid JSON object. No markdown, no commentary, no code fences.",
             messages=[
-                {"role": "user", "content": user_content},
+                {"role": "user", "content": user_text},
                 {"role": "assistant", "content": raw_text},
                 {
                     "role": "user",
@@ -309,6 +382,12 @@ def _normalize_spec_data(data: dict) -> None:
                 flat.append(steps)
         wf["cog_walkthrough"] = flat
 
+    # cog_walkthrough: strip empty "reason" fields on Pass ratings
+    if isinstance(wf.get("cog_walkthrough"), list):
+        for entry in wf["cog_walkthrough"]:
+            if isinstance(entry, dict) and entry.get("reason") == "":
+                del entry["reason"]
+
     # sources: LLM may use "quote"/"excerpt"/"evidence" instead of "detail"
     sources = data.get("sources")
     if isinstance(sources, list):
@@ -362,10 +441,14 @@ def _merge_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
     as a separate entry in a list under "_flags_groups" so they can be
     distributed to the correct sections later. Non-list duplicates keep
     the last value (standard JSON behavior).
+
+    When there is only a single "flags" key (properly nested JSON), keep it
+    as-is so sections retain their flags.
     """
     result: dict = {}
+    flags_count = sum(1 for k, v in pairs if k == "flags" and isinstance(v, list))
     for key, value in pairs:
-        if key == "flags" and isinstance(value, list):
+        if key == "flags" and isinstance(value, list) and flags_count > 1:
             result.setdefault("_flags_groups", []).append(value)
             continue
         result[key] = value

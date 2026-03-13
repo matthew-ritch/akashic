@@ -46,6 +46,13 @@ EXPLORATION STRATEGY:
   deep dives.
 - Don't spend more than 5 actions on a single page unless it has deep interactive flows.
   If a page is eating actions on failed clicks, move on to another section.
+- COVERAGE CHECKLIST — before calling done(), verify you visited ALL of these:
+  □ Primary navigation / home dashboard
+  □ A core content page (document, database, or project)
+  □ A creation workflow (create something new end-to-end)
+  □ Settings, account, or profile
+  □ Help, onboarding, or "getting started" content
+  If fewer than 4 boxes are checked, keep exploring.
 
 As you explore, narrate your observations after each action:
 - What does this page seem to be for?
@@ -55,21 +62,27 @@ As you explore, narrate your observations after each action:
 - What terminology is used? Is it clear to your persona?
 
 TOOL USAGE:
-- After every navigate(), click(), or press_key(), you receive THREE things automatically:
+- After every navigate(), click(), type_text(), or press_key(), you receive THREE
+  things automatically:
   1. A git-style DOM diff showing exactly what text was added (+) and removed (-).
   2. The full page text.
   3. All interactive elements on the page.
   You do NOT need to call extract_text() or list_elements() after these actions.
-- Only call extract_text() or list_elements() after scroll() or type_text(), which
-  do not include automatic page context.
+- Only call extract_text() or list_elements() after scroll(), which does not
+  include automatic page context.
 - IMPORTANT: After every click(), READ the DOM diff carefully. It shows exactly what
   changed — menus that opened, content that appeared, sections that collapsed.
   Click items you see in the diff — do NOT guess names.
 - If a click shows no diff, read the full page text and elements to decide your next action.
-- Take a screenshot() at least 2-3 times during exploration:
+- Take a screenshot() at least 3 times during exploration, each on a DIFFERENT
+  page/URL than any previous screenshot:
   • Once early on to capture the main layout, navigation structure, and color palette.
   • Once on a key workflow page to capture visual hierarchy and button styling.
-  • Once if you encounter anything visually distinctive (charts, illustrations, empty states).
+  • Once on a secondary feature page to capture breadth of the product.
+  • Optionally once more if you encounter anything visually distinctive (charts,
+    illustrations, empty states).
+  Never screenshot the same page twice unless the visual state has materially
+  changed (e.g. a modal opened, a form filled).
 - Also screenshot if you encounter a confusing layout or something unexpected.
 - Use curl() to fetch raw HTML or JSON from API endpoints you discover.
 - Use shell() to process large outputs — e.g. pipe extract_text or curl results
@@ -122,6 +135,10 @@ SAFETY:
 - Do NOT click anything that looks destructive (delete, remove, cancel subscription).
 - Do NOT submit payment forms.
 - Do NOT navigate away from the target domain.
+- Do NOT type into fields unless you are certain the field is a search box, chat
+  input, or exploration form. If a field is labeled with the name of an existing
+  entity (agent name, page title, project name), it is an EDIT field — do not
+  modify it.
 - You may fill forms with placeholder data for exploration (name: "Test User").
 
 WHEN TO FINISH:
@@ -129,7 +146,7 @@ WHEN TO FINISH:
 - Before calling done(), ask yourself: have I seen the primary navigation, a core
   creation workflow, settings/profile, and at least one secondary feature? If not,
   keep exploring.
-- You must have taken at least 2 screenshots before finishing.
+- You must have taken at least 3 screenshots on 3 different pages before finishing.
 - Call done() when you have enough observations to fill every section of the spec.
 - Stop after {max_steps} actions maximum.
 {extra_instruction_block}
@@ -143,7 +160,7 @@ async def run_exploration(
     on_text: Callable[[str], None] | None = None,
     on_recon: Callable[[int], None] | None = None,
     scan_dir: Path | None = None,
-) -> tuple[ExplorationLog, str, SiteMap]:
+) -> tuple[ExplorationLog, str, SiteMap, list[dict]]:
     """
     Run the agentic browser exploration.
 
@@ -156,7 +173,7 @@ async def run_exploration(
     on_recon(route_count) is called after recon finishes.
     scan_dir, if provided, receives incremental transcript + log flushes after each turn.
 
-    Returns (exploration_log, transcript, site_map).
+    Returns (exploration_log, transcript, site_map, screenshot_data).
     """
     llm = create_llm_client(
         api_key=config.llm_api_key,
@@ -370,7 +387,7 @@ async def run_exploration(
                         await browser.close()
                     else:
                         await context.close()
-                    return exploration_log, transcript, site_map
+                    return exploration_log, transcript, site_map, tools.screenshot_data
 
                 # Print step BEFORE executing — so the user sees what's about to happen
                 target_str = (
@@ -453,7 +470,7 @@ async def run_exploration(
         else:
             await context.close()
 
-    return exploration_log, transcript, site_map
+    return exploration_log, transcript, site_map, tools.screenshot_data
 
 
 async def _strip_extension_overlays(page: Page) -> None:
