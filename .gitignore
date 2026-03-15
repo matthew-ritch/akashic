@@ -8,3 +8,4 @@ dist/
 *.md 
 !readme.md
 .DS_Store
+.coverage

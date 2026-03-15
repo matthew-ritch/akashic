@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from akashic.config import ScanConfig
+from akashic.models import ImplicitSpec
 from akashic.spec.synthesizer import (
     _extract_json,
     _format_site_map,
     _merge_duplicate_keys,
     _normalize_spec_data,
+    synthesize_spec,
 )
 
 
@@ -332,3 +336,232 @@ class TestFormatSiteMap:
         sm = SiteMap(root_url="https://example.com")
         result = _format_site_map(sm)
         assert "Pages discovered: 0" in result
+
+
+# ── synthesize_spec ───────────────────────────────────────────────────────
+
+
+def _make_config() -> ScanConfig:
+    return ScanConfig(
+        target_url="https://example.com",
+        persona="target",
+        persona_description="I'm the intended user",
+        llm_api_key="test-key",
+        llm_model="claude-sonnet-4-20250514",
+    )
+
+
+def _make_llm_response(text: str) -> MagicMock:
+    block = MagicMock()
+    block.type = "text"
+    block.text = text
+    response = MagicMock()
+    response.content = [block]
+    return response
+
+
+class TestSynthesizeSpec:
+    @pytest.mark.asyncio
+    async def test_basic_success(self, tmp_path, minimal_spec, simple_site_map):
+        screenshots_dir = tmp_path / "screenshots"
+        screenshots_dir.mkdir()
+        config = _make_config()
+
+        mock_llm = MagicMock()
+        mock_llm.chat = AsyncMock(return_value=_make_llm_response(minimal_spec.model_dump_json()))
+
+        with patch("akashic.spec.synthesizer.create_llm_client", return_value=mock_llm):
+            spec, paths = await synthesize_spec(
+                config=config,
+                site_map=simple_site_map,
+                exploration_transcript="Step 1: Navigate",
+                screenshots_dir=screenshots_dir,
+            )
+
+        assert isinstance(spec, ImplicitSpec)
+        assert spec.product_identity.jtbd == minimal_spec.product_identity.jtbd
+        assert paths == []  # no screenshot_data
+
+    @pytest.mark.asyncio
+    async def test_saves_raw_response_to_disk(self, tmp_path, minimal_spec, simple_site_map):
+        screenshots_dir = tmp_path / "screenshots"
+        screenshots_dir.mkdir()
+        config = _make_config()
+        json_response = minimal_spec.model_dump_json()
+
+        mock_llm = MagicMock()
+        mock_llm.chat = AsyncMock(return_value=_make_llm_response(json_response))
+
+        with patch("akashic.spec.synthesizer.create_llm_client", return_value=mock_llm):
+            await synthesize_spec(
+                config=config,
+                site_map=simple_site_map,
+                exploration_transcript="transcript",
+                screenshots_dir=screenshots_dir,
+            )
+
+        raw_file = tmp_path / "synthesis_raw_response.txt"
+        assert raw_file.exists()
+        assert json_response in raw_file.read_text()
+
+    @pytest.mark.asyncio
+    async def test_json_in_code_fence_parsed(self, tmp_path, minimal_spec, simple_site_map):
+        screenshots_dir = tmp_path / "screenshots"
+        screenshots_dir.mkdir()
+        config = _make_config()
+        fenced = f"```json\n{minimal_spec.model_dump_json()}\n```"
+
+        mock_llm = MagicMock()
+        mock_llm.chat = AsyncMock(return_value=_make_llm_response(fenced))
+
+        with patch("akashic.spec.synthesizer.create_llm_client", return_value=mock_llm):
+            spec, _ = await synthesize_spec(
+                config=config,
+                site_map=simple_site_map,
+                exploration_transcript="transcript",
+                screenshots_dir=screenshots_dir,
+            )
+
+        assert spec.product_identity.jtbd == minimal_spec.product_identity.jtbd
+
+    @pytest.mark.asyncio
+    async def test_retry_on_invalid_json(self, tmp_path, minimal_spec, simple_site_map):
+        """If first response is not valid JSON, a fix prompt is sent and second response used."""
+        screenshots_dir = tmp_path / "screenshots"
+        screenshots_dir.mkdir()
+        config = _make_config()
+        good_json = minimal_spec.model_dump_json()
+
+        mock_llm = MagicMock()
+        mock_llm.chat = AsyncMock(side_effect=[
+            _make_llm_response("This is not JSON at all"),
+            _make_llm_response(good_json),
+        ])
+
+        with patch("akashic.spec.synthesizer.create_llm_client", return_value=mock_llm):
+            spec, _ = await synthesize_spec(
+                config=config,
+                site_map=simple_site_map,
+                exploration_transcript="transcript",
+                screenshots_dir=screenshots_dir,
+            )
+
+        assert mock_llm.chat.call_count == 2
+        assert spec.product_identity.jtbd == minimal_spec.product_identity.jtbd
+
+    @pytest.mark.asyncio
+    async def test_raises_if_both_attempts_fail(self, tmp_path, simple_site_map):
+        screenshots_dir = tmp_path / "screenshots"
+        screenshots_dir.mkdir()
+        config = _make_config()
+
+        mock_llm = MagicMock()
+        mock_llm.chat = AsyncMock(side_effect=[
+            _make_llm_response("not json"),
+            _make_llm_response("also not json"),
+        ])
+
+        with patch("akashic.spec.synthesizer.create_llm_client", return_value=mock_llm):
+            with pytest.raises(ValueError, match="Could not parse JSON"):
+                await synthesize_spec(
+                    config=config,
+                    site_map=simple_site_map,
+                    exploration_transcript="transcript",
+                    screenshots_dir=screenshots_dir,
+                )
+
+    @pytest.mark.asyncio
+    async def test_raises_on_empty_spec(self, tmp_path, simple_site_map):
+        """If parsed spec has no jtbd/description/role, raise ValueError."""
+        screenshots_dir = tmp_path / "screenshots"
+        screenshots_dir.mkdir()
+        config = _make_config()
+        empty_spec_json = ImplicitSpec().model_dump_json()
+
+        mock_llm = MagicMock()
+        mock_llm.chat = AsyncMock(return_value=_make_llm_response(empty_spec_json))
+
+        with patch("akashic.spec.synthesizer.create_llm_client", return_value=mock_llm):
+            with pytest.raises(ValueError, match="empty spec"):
+                await synthesize_spec(
+                    config=config,
+                    site_map=simple_site_map,
+                    exploration_transcript="transcript",
+                    screenshots_dir=screenshots_dir,
+                )
+
+    @pytest.mark.asyncio
+    async def test_screenshot_paths_returned(self, tmp_path, minimal_spec, simple_site_map):
+        screenshots_dir = tmp_path / "screenshots"
+        screenshots_dir.mkdir()
+        # Create fake screenshot files
+        (screenshots_dir / "001_home.png").write_bytes(b"fake")
+        (screenshots_dir / "002_about.png").write_bytes(b"fake")
+
+        config = _make_config()
+        screenshot_data = [
+            {"type": "base64", "media_type": "image/png", "data": "abc", "_path": str(screenshots_dir / "001_home.png")},
+            {"type": "base64", "media_type": "image/png", "data": "def", "_path": str(screenshots_dir / "002_about.png")},
+        ]
+
+        mock_llm = MagicMock()
+        mock_llm.chat = AsyncMock(return_value=_make_llm_response(minimal_spec.model_dump_json()))
+
+        with patch("akashic.spec.synthesizer.create_llm_client", return_value=mock_llm):
+            _, paths = await synthesize_spec(
+                config=config,
+                site_map=simple_site_map,
+                exploration_transcript="transcript",
+                screenshots_dir=screenshots_dir,
+                screenshot_data=screenshot_data,
+            )
+
+        assert len(paths) == 2
+        assert str(screenshots_dir / "001_home.png") in paths
+
+    @pytest.mark.asyncio
+    async def test_screenshots_capped_at_5(self, tmp_path, minimal_spec, simple_site_map):
+        screenshots_dir = tmp_path / "screenshots"
+        screenshots_dir.mkdir()
+        config = _make_config()
+
+        screenshot_data = [
+            {"type": "base64", "media_type": "image/png", "data": "x", "_path": f"/img{i}.png"}
+            for i in range(8)  # 8 screenshots provided
+        ]
+
+        mock_llm = MagicMock()
+        mock_llm.chat = AsyncMock(return_value=_make_llm_response(minimal_spec.model_dump_json()))
+
+        with patch("akashic.spec.synthesizer.create_llm_client", return_value=mock_llm):
+            _, paths = await synthesize_spec(
+                config=config,
+                site_map=simple_site_map,
+                exploration_transcript="transcript",
+                screenshots_dir=screenshots_dir,
+                screenshot_data=screenshot_data,
+            )
+
+        # Only first 5 screenshots sent to LLM
+        assert len(paths) == 5
+
+    @pytest.mark.asyncio
+    async def test_persona_description_in_system_prompt(self, tmp_path, minimal_spec, simple_site_map):
+        screenshots_dir = tmp_path / "screenshots"
+        screenshots_dir.mkdir()
+        config = _make_config()
+        config.persona_description = "I am a seasoned software architect"
+
+        mock_llm = MagicMock()
+        mock_llm.chat = AsyncMock(return_value=_make_llm_response(minimal_spec.model_dump_json()))
+
+        with patch("akashic.spec.synthesizer.create_llm_client", return_value=mock_llm):
+            await synthesize_spec(
+                config=config,
+                site_map=simple_site_map,
+                exploration_transcript="transcript",
+                screenshots_dir=screenshots_dir,
+            )
+
+        call_kwargs = mock_llm.chat.call_args[1]
+        assert "seasoned software architect" in call_kwargs["system"]

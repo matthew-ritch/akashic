@@ -508,3 +508,391 @@ class TestScreenshotProperties:
     def test_screenshot_data_initially_empty(self, tmp_path):
         tools = make_tools(tmp_path)
         assert tools.screenshot_data == []
+
+
+# ── BrowserTools._extract_text ────────────────────────────────────────────
+
+
+class TestExtractText:
+    @pytest.mark.asyncio
+    async def test_basic_output(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.inner_text = AsyncMock(return_value="Hello world")
+        tools._page.title = AsyncMock(return_value="My Page")
+        tools._page.url = "https://example.com"
+        result = await tools._extract_text({})
+        assert result["type"] == "text"
+        assert "Hello world" in result["text"]
+        assert "URL: https://example.com" in result["text"]
+        assert "Title: My Page" in result["text"]
+
+    @pytest.mark.asyncio
+    async def test_truncates_at_4000_chars(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.inner_text = AsyncMock(return_value="x" * 5000)
+        tools._page.title = AsyncMock(return_value="Page")
+        result = await tools._extract_text({})
+        assert "truncated" in result["text"]
+
+    @pytest.mark.asyncio
+    async def test_short_text_not_truncated(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.inner_text = AsyncMock(return_value="short text")
+        tools._page.title = AsyncMock(return_value="Page")
+        result = await tools._extract_text({})
+        assert "truncated" not in result["text"]
+
+    @pytest.mark.asyncio
+    async def test_updates_last_page_text(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.inner_text = AsyncMock(return_value="current content")
+        tools._page.title = AsyncMock(return_value="Page")
+        await tools._extract_text({})
+        assert tools._last_page_text == "current content"
+
+
+# ── BrowserTools._list_elements ───────────────────────────────────────────
+
+
+class TestListElements:
+    @pytest.mark.asyncio
+    async def test_link_formatted(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.evaluate = AsyncMock(return_value=[
+            {"type": "link", "text": "Home", "href": "https://example.com/"},
+        ])
+        result = await tools._list_elements({})
+        assert "[link] Home → https://example.com/" in result["text"]
+
+    @pytest.mark.asyncio
+    async def test_button_formatted(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.evaluate = AsyncMock(return_value=[
+            {"type": "button", "text": "Sign up"},
+        ])
+        result = await tools._list_elements({})
+        assert "[button] Sign up" in result["text"]
+
+    @pytest.mark.asyncio
+    async def test_input_formatted(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.evaluate = AsyncMock(return_value=[
+            {"type": "input", "label": "email"},
+        ])
+        result = await tools._list_elements({})
+        assert "[input] email" in result["text"]
+
+    @pytest.mark.asyncio
+    async def test_editor_with_text_preview(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.evaluate = AsyncMock(return_value=[
+            {"type": "editor", "label": "Notes", "text": "Draft content"},
+        ])
+        result = await tools._list_elements({})
+        assert "[editor] Notes" in result["text"]
+        assert '"Draft content"' in result["text"]
+
+    @pytest.mark.asyncio
+    async def test_editor_without_text_no_preview(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.evaluate = AsyncMock(return_value=[
+            {"type": "editor", "label": "Notes", "text": ""},
+        ])
+        result = await tools._list_elements({})
+        assert "[editor] Notes" in result["text"]
+        assert '""' not in result["text"]
+
+    @pytest.mark.asyncio
+    async def test_no_elements_message(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.evaluate = AsyncMock(return_value=[])
+        result = await tools._list_elements({})
+        assert "No interactive elements found" in result["text"]
+
+    @pytest.mark.asyncio
+    async def test_link_without_href(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.evaluate = AsyncMock(return_value=[
+            {"type": "link", "text": "Click me", "href": ""},
+        ])
+        result = await tools._list_elements({})
+        assert "[link] Click me" in result["text"]
+        assert "→" not in result["text"]
+
+    @pytest.mark.asyncio
+    async def test_includes_page_url_in_header(self, tmp_path):
+        tools = make_tools(tmp_path, url="https://example.com/page")
+        tools._page.evaluate = AsyncMock(return_value=[
+            {"type": "button", "text": "OK"},
+        ])
+        result = await tools._list_elements({})
+        assert "https://example.com/page" in result["text"]
+
+
+# ── BrowserTools._click_at ────────────────────────────────────────────────
+
+
+class TestClickAt:
+    @pytest.mark.asyncio
+    async def test_basic_click(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.inner_text = AsyncMock(return_value="page content after click")
+        tools._page.evaluate = AsyncMock(return_value=[])
+        result = await tools._click_at({"x": 100, "y": 200})
+        assert result["type"] == "text"
+        assert "Clicked at (100, 200)" in result["text"]
+        tools._page.mouse.click.assert_called_once_with(100, 200)
+
+    @pytest.mark.asyncio
+    async def test_includes_current_url(self, tmp_path):
+        tools = make_tools(tmp_path, url="https://example.com/after")
+        tools._page.inner_text = AsyncMock(return_value="content")
+        tools._page.evaluate = AsyncMock(return_value=[])
+        result = await tools._click_at({"x": 50, "y": 50})
+        assert "https://example.com/after" in result["text"]
+
+    @pytest.mark.asyncio
+    async def test_dom_diff_shown_when_changed(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._last_page_text = "before click"
+        tools._page.inner_text = AsyncMock(side_effect=["before click", "after click\nnew content appeared"])
+        tools._page.evaluate = AsyncMock(return_value=[])
+        result = await tools._click_at({"x": 10, "y": 10})
+        assert "DOM diff:" in result["text"]
+
+    @pytest.mark.asyncio
+    async def test_updates_last_page_text(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.inner_text = AsyncMock(return_value="updated page text")
+        tools._page.evaluate = AsyncMock(return_value=[])
+        await tools._click_at({"x": 10, "y": 10})
+        assert tools._last_page_text == "updated page text"
+
+
+# ── BrowserTools._type_text ───────────────────────────────────────────────
+
+
+class TestTypeText:
+    def _make_locator(self, count=1):
+        loc = MagicMock()
+        loc.count = AsyncMock(return_value=count)
+        loc.first = MagicMock()
+        loc.first.fill = AsyncMock()
+        return loc
+
+    @pytest.mark.asyncio
+    async def test_types_by_placeholder(self, tmp_path):
+        tools = make_tools(tmp_path)
+        loc = self._make_locator(count=1)
+        tools._page.get_by_placeholder = MagicMock(return_value=loc)
+        tools._page.inner_text = AsyncMock(return_value="")
+        tools._page.evaluate = AsyncMock(return_value=[])
+        result = await tools._type_text({"field": "email", "text": "user@example.com"})
+        assert "Typed into email" in result["text"]
+        loc.first.fill.assert_called_once_with("user@example.com")
+
+    @pytest.mark.asyncio
+    async def test_falls_back_to_label(self, tmp_path):
+        tools = make_tools(tmp_path)
+        empty_loc = self._make_locator(count=0)
+        label_loc = self._make_locator(count=1)
+        tools._page.get_by_placeholder = MagicMock(return_value=empty_loc)
+        tools._page.get_by_label = MagicMock(return_value=label_loc)
+        tools._page.inner_text = AsyncMock(return_value="")
+        tools._page.evaluate = AsyncMock(return_value=[])
+        await tools._type_text({"field": "Email Address", "text": "x@y.com"})
+        label_loc.first.fill.assert_called_once_with("x@y.com")
+
+    @pytest.mark.asyncio
+    async def test_field_not_found_returns_error(self, tmp_path):
+        tools = make_tools(tmp_path)
+        empty = self._make_locator(count=0)
+        tools._page.get_by_placeholder = MagicMock(return_value=empty)
+        tools._page.get_by_label = MagicMock(return_value=empty)
+        tools._page.locator = MagicMock(return_value=empty)
+        result = await tools._type_text({"field": "nonexistent", "text": "hello"})
+        assert "No input found" in result["text"]
+        assert "keyboard_type" in result["text"]  # helpful hint
+
+    @pytest.mark.asyncio
+    async def test_fill_exception_returns_error(self, tmp_path):
+        tools = make_tools(tmp_path)
+        loc = self._make_locator(count=1)
+        loc.first.fill = AsyncMock(side_effect=Exception("Element not interactable"))
+        tools._page.get_by_placeholder = MagicMock(return_value=loc)
+        result = await tools._type_text({"field": "email", "text": "x"})
+        assert "Type failed" in result["text"]
+
+
+# ── BrowserTools._keyboard_type ───────────────────────────────────────────
+
+
+class TestKeyboardType:
+    @pytest.mark.asyncio
+    async def test_types_text(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.inner_text = AsyncMock(return_value="")
+        tools._page.evaluate = AsyncMock(return_value=[])
+        result = await tools._keyboard_type({"text": "Hello world"})
+        assert "Typed via keyboard" in result["text"]
+        tools._page.keyboard.type.assert_called_once_with("Hello world", delay=30)
+
+    @pytest.mark.asyncio
+    async def test_submit_true_presses_enter(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.inner_text = AsyncMock(return_value="")
+        tools._page.evaluate = AsyncMock(return_value=[])
+        await tools._keyboard_type({"text": "query", "submit": True})
+        tools._page.keyboard.press.assert_called_once_with("Enter")
+
+    @pytest.mark.asyncio
+    async def test_submit_false_no_enter(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.inner_text = AsyncMock(return_value="")
+        tools._page.evaluate = AsyncMock(return_value=[])
+        await tools._keyboard_type({"text": "query", "submit": False})
+        tools._page.keyboard.press.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_submit_default_no_enter(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.inner_text = AsyncMock(return_value="")
+        tools._page.evaluate = AsyncMock(return_value=[])
+        await tools._keyboard_type({"text": "query"})  # no submit key
+        tools._page.keyboard.press.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_exception_returns_error(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.keyboard.type = AsyncMock(side_effect=Exception("Keyboard error"))
+        result = await tools._keyboard_type({"text": "hello"})
+        assert "keyboard_type failed" in result["text"]
+
+
+# ── BrowserTools._screenshot ──────────────────────────────────────────────
+
+
+class TestScreenshotCapture:
+    @pytest.mark.asyncio
+    async def test_returns_image_result(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._screenshots_dir.mkdir(parents=True, exist_ok=True)
+        mock_img = MagicMock()
+        mock_img.size = (800, 600)
+        with patch("akashic.agent.tools.Image") as mock_pil:
+            mock_pil.open.return_value = mock_img
+            result = await tools._screenshot({})
+        assert result["type"] == "image"
+        assert result["source"]["type"] == "base64"
+        assert result["source"]["media_type"] == "image/png"
+        assert "data" in result["source"]
+        assert "path" in result
+        assert "url" in result
+
+    @pytest.mark.asyncio
+    async def test_increments_counter(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._screenshots_dir.mkdir(parents=True, exist_ok=True)
+        mock_img = MagicMock()
+        mock_img.size = (800, 600)
+        with patch("akashic.agent.tools.Image") as mock_pil:
+            mock_pil.open.return_value = mock_img
+            await tools._screenshot({})
+            await tools._screenshot({})
+        assert tools.screenshot_count == 2
+
+    @pytest.mark.asyncio
+    async def test_tracks_screenshot_url(self, tmp_path):
+        tools = make_tools(tmp_path, url="https://example.com/page")
+        tools._screenshots_dir.mkdir(parents=True, exist_ok=True)
+        mock_img = MagicMock()
+        mock_img.size = (800, 600)
+        with patch("akashic.agent.tools.Image") as mock_pil:
+            mock_pil.open.return_value = mock_img
+            await tools._screenshot({})
+        assert "https://example.com/page" in tools._screenshot_urls
+
+    @pytest.mark.asyncio
+    async def test_capped_at_5_in_data(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._screenshots_dir.mkdir(parents=True, exist_ok=True)
+        mock_img = MagicMock()
+        mock_img.size = (800, 600)
+        with patch("akashic.agent.tools.Image") as mock_pil:
+            mock_pil.open.return_value = mock_img
+            for _ in range(7):
+                await tools._screenshot({})
+        assert len(tools.screenshot_data) == 5
+
+    @pytest.mark.asyncio
+    async def test_large_image_resized(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._screenshots_dir.mkdir(parents=True, exist_ok=True)
+        mock_img = MagicMock()
+        mock_img.size = (3000, 2000)  # larger than _MAX_SCREENSHOT_DIM (1568)
+        resized_img = MagicMock()
+
+        def fake_save(buf, format):
+            buf.write(b"resized_data")
+
+        resized_img.save = fake_save
+        mock_img.resize.return_value = resized_img
+        with patch("akashic.agent.tools.Image") as mock_pil:
+            mock_pil.open.return_value = mock_img
+            mock_pil.LANCZOS = 1
+            await tools._screenshot({})
+        mock_img.resize.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_small_image_not_resized(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._screenshots_dir.mkdir(parents=True, exist_ok=True)
+        mock_img = MagicMock()
+        mock_img.size = (1280, 900)  # within limit
+        with patch("akashic.agent.tools.Image") as mock_pil:
+            mock_pil.open.return_value = mock_img
+            await tools._screenshot({})
+        mock_img.resize.assert_not_called()
+
+
+# ── BrowserTools._safe_page_name ──────────────────────────────────────────
+
+
+class TestSafePageName:
+    @pytest.mark.asyncio
+    async def test_uses_title(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.title = AsyncMock(return_value="My Dashboard")
+        name = await tools._safe_page_name()
+        assert "My_Dashboard" in name
+
+    @pytest.mark.asyncio
+    async def test_special_chars_replaced(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.title = AsyncMock(return_value="Page: Title & More!")
+        name = await tools._safe_page_name()
+        assert ":" not in name
+        assert "&" not in name
+        assert "!" not in name
+
+    @pytest.mark.asyncio
+    async def test_truncated_at_40_chars(self, tmp_path):
+        tools = make_tools(tmp_path)
+        tools._page.title = AsyncMock(return_value="A" * 100)
+        name = await tools._safe_page_name()
+        assert len(name) <= 40
+
+    @pytest.mark.asyncio
+    async def test_empty_title_falls_back_to_url_slug(self, tmp_path):
+        tools = make_tools(tmp_path, url="https://example.com/dashboard")
+        tools._page.title = AsyncMock(return_value="")
+        name = await tools._safe_page_name()
+        assert "dashboard" in name
+
+    @pytest.mark.asyncio
+    async def test_empty_title_and_root_url_defaults_to_page(self, tmp_path):
+        tools = make_tools(tmp_path, url="https://example.com/")
+        tools._page.title = AsyncMock(return_value="")
+        name = await tools._safe_page_name()
+        # url.split("/")[-1] is "" for root, so falls back to "page"
+        assert name == "page"

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -303,3 +303,182 @@ class TestOpenAIProviderConversion:
         msg = provider.format_tool_results(results)
         assert msg["role"] == "user"
         assert msg["content"][0]["tool_use_id"] == "tc-1"
+
+
+# ── _AnthropicProvider.chat (mocked client) ──────────────────────────────
+
+
+class TestAnthropicProviderChat:
+    def _make_provider(self):
+        with patch("anthropic.AsyncAnthropic"):
+            p = _AnthropicProvider(api_key="sk-test")
+        return p
+
+    def _make_api_response(self, blocks, stop_reason="end_turn"):
+        resp = MagicMock()
+        resp.content = blocks
+        resp.stop_reason = stop_reason
+        return resp
+
+    @pytest.mark.asyncio
+    async def test_text_response(self):
+        p = self._make_provider()
+        block = MagicMock()
+        block.type = "text"
+        block.text = "Hello there"
+        p._client.messages.create = AsyncMock(
+            return_value=self._make_api_response([block], stop_reason="end_turn")
+        )
+        result = await p.chat(model="claude-3-5-sonnet", system="Help", messages=[])
+        assert result.stop_reason == "end_turn"
+        assert len(result.content) == 1
+        assert result.content[0].type == "text"
+        assert result.content[0].text == "Hello there"
+
+    @pytest.mark.asyncio
+    async def test_tool_use_response(self):
+        p = self._make_provider()
+        block = MagicMock()
+        block.type = "tool_use"
+        block.id = "tc-1"
+        block.name = "navigate"
+        block.input = {"url": "https://example.com"}
+        p._client.messages.create = AsyncMock(
+            return_value=self._make_api_response([block], stop_reason="tool_use")
+        )
+        result = await p.chat(model="claude-3-5-sonnet", system="Help", messages=[])
+        assert result.stop_reason == "tool_use"
+        assert result.content[0].type == "tool_use"
+        tc = result.content[0].tool_call
+        assert tc.name == "navigate"
+        assert tc.input == {"url": "https://example.com"}
+
+    @pytest.mark.asyncio
+    async def test_mixed_text_and_tool(self):
+        p = self._make_provider()
+        text_block = MagicMock()
+        text_block.type = "text"
+        text_block.text = "Navigating now"
+        tool_block = MagicMock()
+        tool_block.type = "tool_use"
+        tool_block.id = "tc-1"
+        tool_block.name = "navigate"
+        tool_block.input = {"url": "https://x.com"}
+        p._client.messages.create = AsyncMock(
+            return_value=self._make_api_response([text_block, tool_block], stop_reason="tool_use")
+        )
+        result = await p.chat(model="claude-3-5-sonnet", system="Help", messages=[])
+        assert len(result.content) == 2
+        assert result.content[0].type == "text"
+        assert result.content[1].type == "tool_use"
+
+    @pytest.mark.asyncio
+    async def test_tools_passed_to_api(self):
+        p = self._make_provider()
+        p._client.messages.create = AsyncMock(
+            return_value=self._make_api_response([])
+        )
+        tools = [{"name": "navigate", "description": "Nav", "input_schema": {"type": "object", "properties": {}}}]
+        await p.chat(model="claude-3-5-sonnet", system="Help", messages=[], tools=tools)
+        kwargs = p._client.messages.create.call_args[1]
+        assert "tools" in kwargs
+
+    @pytest.mark.asyncio
+    async def test_no_tools_omits_tools_kwarg(self):
+        p = self._make_provider()
+        p._client.messages.create = AsyncMock(
+            return_value=self._make_api_response([])
+        )
+        await p.chat(model="claude-3-5-sonnet", system="Help", messages=[], tools=None)
+        kwargs = p._client.messages.create.call_args[1]
+        assert "tools" not in kwargs
+
+    @pytest.mark.asyncio
+    async def test_end_turn_stop_reason(self):
+        p = self._make_provider()
+        block = MagicMock()
+        block.type = "text"
+        block.text = "Done"
+        p._client.messages.create = AsyncMock(
+            return_value=self._make_api_response([block], stop_reason="max_tokens")
+        )
+        result = await p.chat(model="claude-3-5-sonnet", system="Help", messages=[])
+        assert result.stop_reason == "end_turn"  # anything other than "tool_use" maps to "end_turn"
+
+
+# ── _OpenAIProvider.chat (mocked client) ─────────────────────────────────
+
+
+class TestOpenAIProviderChat:
+    def _make_provider(self):
+        with patch("openai.AsyncOpenAI"):
+            p = _OpenAIProvider(api_key="sk-test")
+        return p
+
+    def _make_api_response(self, content=None, tool_calls=None, finish_reason="stop"):
+        choice = MagicMock()
+        choice.message.content = content
+        choice.message.tool_calls = tool_calls
+        choice.finish_reason = finish_reason
+        resp = MagicMock()
+        resp.choices = [choice]
+        return resp
+
+    @pytest.mark.asyncio
+    async def test_text_response(self):
+        p = self._make_provider()
+        p._client.chat.completions.create = AsyncMock(
+            return_value=self._make_api_response(content="Hi there", finish_reason="stop")
+        )
+        result = await p.chat(model="gpt-4o", system="Help", messages=[])
+        assert result.stop_reason == "end_turn"
+        assert result.content[0].type == "text"
+        assert result.content[0].text == "Hi there"
+
+    @pytest.mark.asyncio
+    async def test_tool_call_response(self):
+        p = self._make_provider()
+        tc = MagicMock()
+        tc.id = "call-1"
+        tc.function.name = "navigate"
+        tc.function.arguments = json.dumps({"url": "https://example.com"})
+        p._client.chat.completions.create = AsyncMock(
+            return_value=self._make_api_response(content=None, tool_calls=[tc], finish_reason="tool_calls")
+        )
+        result = await p.chat(model="gpt-4o", system="Help", messages=[])
+        assert result.stop_reason == "tool_use"
+        assert result.content[0].type == "tool_use"
+        assert result.content[0].tool_call.name == "navigate"
+        assert result.content[0].tool_call.input == {"url": "https://example.com"}
+
+    @pytest.mark.asyncio
+    async def test_system_message_prepended(self):
+        p = self._make_provider()
+        p._client.chat.completions.create = AsyncMock(
+            return_value=self._make_api_response(content="OK")
+        )
+        await p.chat(model="gpt-4o", system="You are helpful", messages=[])
+        kwargs = p._client.chat.completions.create.call_args[1]
+        messages = kwargs["messages"]
+        assert messages[0]["role"] == "system"
+        assert messages[0]["content"] == "You are helpful"
+
+    @pytest.mark.asyncio
+    async def test_tools_converted_to_openai_format(self):
+        p = self._make_provider()
+        p._client.chat.completions.create = AsyncMock(
+            return_value=self._make_api_response(content="OK")
+        )
+        tools = [{"name": "click", "description": "Click", "input_schema": {"type": "object", "properties": {}}}]
+        await p.chat(model="gpt-4o", system="Help", messages=[], tools=tools)
+        kwargs = p._client.chat.completions.create.call_args[1]
+        assert kwargs["tools"][0]["type"] == "function"
+
+    @pytest.mark.asyncio
+    async def test_no_content_no_crash(self):
+        p = self._make_provider()
+        p._client.chat.completions.create = AsyncMock(
+            return_value=self._make_api_response(content=None, tool_calls=None)
+        )
+        result = await p.chat(model="gpt-4o", system="Help", messages=[])
+        assert result.content == []

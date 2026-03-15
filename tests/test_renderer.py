@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+from io import StringIO
+
 import pytest
+from rich.console import Console
 
 from akashic.models import (
+    CogWalkthroughStep,
+    FeaturePriority,
     ImplicitSpec,
+    Journey,
+    Onboarding,
     ScanMeta,
     Source,
+    TargetUser,
+    ValueHierarchy,
+    Workflows,
 )
 from akashic.report.renderer import (
     _build_thumb_map,
@@ -15,8 +25,17 @@ from akashic.report.renderer import (
     _html_escape,
     _html_field,
     _html_flags,
+    render_cli_output,
     render_html_report,
 )
+
+
+def capture_cli(result: dict) -> str:
+    """Run render_cli_output and capture output as a plain string."""
+    buf = StringIO()
+    console = Console(file=buf, no_color=True, highlight=False, width=200)
+    render_cli_output(result, console)
+    return buf.getvalue()
 
 
 # ── _html_escape ─────────────────────────────────────────────────────────
@@ -373,3 +392,131 @@ class TestRenderHtmlReport:
         html = render_html_report(spec, minimal_meta)
         assert "CTA is not visible on mobile" in html
         assert 'class="friction"' in html
+
+
+# ── render_cli_output ─────────────────────────────────────────────────────
+
+
+class TestRenderCliOutput:
+    def test_product_identity_section(self, minimal_spec, minimal_meta):
+        output = capture_cli({"spec": minimal_spec, "meta": minimal_meta})
+        assert "PRODUCT IDENTITY" in output
+        assert "Minimize the time it takes to find documentation" in output
+        assert "A documentation search tool" in output
+
+    def test_anti_goals_shown(self, minimal_spec, minimal_meta):
+        output = capture_cli({"spec": minimal_spec, "meta": minimal_meta})
+        assert "NOT a CMS" in output
+
+    def test_flags_shown_with_warning(self, minimal_spec, minimal_meta):
+        output = capture_cli({"spec": minimal_spec, "meta": minimal_meta})
+        assert "⚠" in output
+        assert "unclear brand" in output
+
+    def test_target_user_section(self, minimal_spec, minimal_meta):
+        output = capture_cli({"spec": minimal_spec, "meta": minimal_meta})
+        assert "TARGET USER" in output
+        assert "Developer" in output
+        assert "Technical" in output
+
+    def test_terminology_shown(self, minimal_spec, minimal_meta):
+        output = capture_cli({"spec": minimal_spec, "meta": minimal_meta})
+        assert "API" in output
+        assert "SDK" in output
+        assert "endpoint" in output
+
+    def test_value_hierarchy_section(self, minimal_spec, minimal_meta):
+        output = capture_cli({"spec": minimal_spec, "meta": minimal_meta})
+        assert "VALUE HIERARCHY" in output
+        assert "Find answers instantly" in output
+
+    def test_feature_stack_shown(self, minimal_spec, minimal_meta):
+        output = capture_cli({"spec": minimal_spec, "meta": minimal_meta})
+        assert "Search" in output
+        assert "Filters" in output
+
+    def test_feature_clicks_singular(self, minimal_meta):
+        spec = ImplicitSpec()
+        spec.value_hierarchy = ValueHierarchy(
+            feature_stack=[FeaturePriority(feature="Search", prominence="high", clicks_from_home=1)]
+        )
+        output = capture_cli({"spec": spec, "meta": minimal_meta})
+        assert "1 click" in output
+        assert "1 clicks" not in output
+
+    def test_feature_clicks_plural(self, minimal_meta):
+        spec = ImplicitSpec()
+        spec.value_hierarchy = ValueHierarchy(
+            feature_stack=[FeaturePriority(feature="Export", prominence="low", clicks_from_home=3)]
+        )
+        output = capture_cli({"spec": spec, "meta": minimal_meta})
+        assert "3 clicks" in output
+
+    def test_feature_clicks_unknown(self, minimal_meta):
+        spec = ImplicitSpec()
+        spec.value_hierarchy = ValueHierarchy(
+            feature_stack=[FeaturePriority(feature="Export", prominence="low", clicks_from_home=None)]
+        )
+        output = capture_cli({"spec": spec, "meta": minimal_meta})
+        assert "?" in output
+
+    def test_color_semantics_shown(self, minimal_spec, minimal_meta):
+        output = capture_cli({"spec": minimal_spec, "meta": minimal_meta})
+        assert "blue = primary action" in output
+
+    def test_workflows_section(self, minimal_spec, minimal_meta):
+        output = capture_cli({"spec": minimal_spec, "meta": minimal_meta})
+        assert "WORKFLOWS" in output
+        assert "Find docs" in output
+
+    def test_journey_steps_joined_with_arrow(self, minimal_spec, minimal_meta):
+        output = capture_cli({"spec": minimal_spec, "meta": minimal_meta})
+        assert "Search → Browse → Read" in output
+
+    def test_friction_map_shown(self, minimal_spec, minimal_meta):
+        output = capture_cli({"spec": minimal_spec, "meta": minimal_meta})
+        assert "Search: zero" in output
+        assert "Sign up: guided-only" in output
+
+    def test_onboarding_section(self, minimal_spec, minimal_meta):
+        output = capture_cli({"spec": minimal_spec, "meta": minimal_meta})
+        assert "ONBOARDING" in output
+        assert "User understands it is a doc search tool" in output
+
+    def test_time_to_value_with_clicks(self, minimal_spec, minimal_meta):
+        output = capture_cli({"spec": minimal_spec, "meta": minimal_meta})
+        assert "2 clicks" in output
+
+    def test_time_to_value_without_clicks(self, minimal_meta):
+        spec = ImplicitSpec()
+        spec.onboarding = Onboarding(time_to_value="First search result")
+        output = capture_cli({"spec": spec, "meta": minimal_meta})
+        assert "First search result" in output
+        assert "clicks" not in output
+
+    def test_emotional_register_section(self, minimal_spec, minimal_meta):
+        output = capture_cli({"spec": minimal_spec, "meta": minimal_meta})
+        assert "EMOTIONAL REGISTER" in output
+        assert "Confident" in output
+        assert "fast, well-organized library" in output
+
+    def test_empty_optional_fields_not_shown(self, minimal_meta):
+        spec = ImplicitSpec()  # all defaults — empty strings/lists
+        output = capture_cli({"spec": spec, "meta": minimal_meta})
+        # Should render without crashing; no error in output
+        assert "PRODUCT IDENTITY" in output
+        assert "TARGET USER" in output
+
+    def test_persona_in_output(self, minimal_spec, minimal_meta):
+        output = capture_cli({"spec": minimal_spec, "meta": minimal_meta})
+        assert minimal_meta.persona in output
+
+    def test_terminology_truncated_to_5(self, minimal_meta):
+        spec = ImplicitSpec()
+        spec.target_user = TargetUser(
+            terms_recognized=[f"term{i}" for i in range(10)],
+            terms_present=[f"present{i}" for i in range(10)],
+        )
+        output = capture_cli({"spec": spec, "meta": minimal_meta})
+        assert "term4" in output
+        assert "term5" not in output  # beyond 5
