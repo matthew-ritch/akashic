@@ -1,1 +1,1 @@
-"""Akashic — Implicit spec generator."""
+"""Akashic aligns your product and engineering organizations."""
