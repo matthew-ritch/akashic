@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "akashic"
 version = "0.1.0"
-description = "Implicit spec generator — see what your product actually communicates"
+description = "Akashic aligns your product and engineering organizations."
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=0.40",
@@ -25,3 +25,19 @@ akashic = "akashic.cli:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/akashic"]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.2",
+    "pytest-asyncio>=1.3.0",
+]

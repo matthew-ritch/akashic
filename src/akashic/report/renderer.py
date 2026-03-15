@@ -15,7 +15,7 @@ from akashic.models import ImplicitSpec, ScanMeta
 
 
 def render_cli_output(result: dict, console: Console) -> None:
-    """Print the implicit spec to the terminal using Rich, matching v0 mockup."""
+    """Print the spec to the terminal using Rich, matching v0 mockup."""
     spec: ImplicitSpec = result["spec"]
     meta: ScanMeta = result["meta"]
 

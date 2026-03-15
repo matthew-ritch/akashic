@@ -46,7 +46,7 @@ class ExplorationLog(BaseModel):
     screenshots_taken: int = 0
 
 
-# ── implicit spec (matches spec_schema.md, observable fields only) ──
+# ── spec (matches spec_schema.md, observable fields only) ──
 
 
 class ProductIdentity(BaseModel):

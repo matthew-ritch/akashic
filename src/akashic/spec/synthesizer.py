@@ -165,7 +165,7 @@ Example:
 ```
 
 Aim for 15-30 sources total. Cite generously — every non-trivial claim should have at least one source. \
-Multiple claims can share the same source number.
+Multiple claims can share the same source number. Don't just repeat the main body text in your annotation.
 
 ## Rules
 - Every observation must be grounded in something you actually saw during exploration.
