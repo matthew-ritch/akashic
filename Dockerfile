@@ -5,7 +5,7 @@ COPY pyproject.toml .
 COPY src/ src/
 RUN pip install --no-cache-dir .
 
-VOLUME /data
+VOLUME /scans
 EXPOSE 4040
 
 ENTRYPOINT ["python", "-m", "akashic"]

@@ -43,7 +43,7 @@ def scan(
     url: Optional[str] = typer.Argument(None, help="URL of the web app to scan"),
     output: Optional[str] = typer.Option(
         None, "--output", "-o",
-        help="Override output directory (default: /data/scans)",
+        help="Override output directory (default: /scans)",
     ),
     port: int = typer.Option(4040, "--port", help="Report server port"),
     no_report: bool = typer.Option(False, "--no-report", help="Skip starting the report server"),
@@ -120,7 +120,7 @@ def scan(
     (scan_dir / "screenshots").mkdir(exist_ok=True)
 
     console.print()
-    console.print("[bold]◈ Akashic v0[/bold] — Implicit Spec Generator")
+    console.print("[bold]◈ Akashic v0[/bold] — Align your product and engineering organizations.")
     console.print()
     console.print(f"  Scanning [bold]{url}[/bold] ...")
 
@@ -236,7 +236,7 @@ async def _run_synthesis_only(
             scan_dir=str(scan_dir),
         )
 
-    console.print("  ├─ [dim]synthesis: generating implicit spec[/dim]")
+    console.print("  ├─ [dim]synthesis: generating spec[/dim]")
 
     # Rebuild screenshot_data from disk for multimodal synthesis
     import base64
@@ -323,7 +323,7 @@ async def _run_scan(config: ScanConfig, scan_dir: Path, scan_start: float = 0.0)
     (scan_dir / "exploration_transcript.txt").write_text(exploration_transcript)
 
     # Phase 3: spec synthesis
-    console.print("  ├─ [dim]synthesis: generating implicit spec[/dim]")
+    console.print("  ├─ [dim]synthesis: generating spec[/dim]")
     implicit_spec, screenshot_paths = await synthesize_spec(
         config=config,
         site_map=site_map,
@@ -366,12 +366,16 @@ async def _run_scan(config: ScanConfig, scan_dir: Path, scan_start: float = 0.0)
     }
 
 
+def _default_scans_dir() -> str:
+    return "/scans" if Path("/scans").is_dir() else "scans"
+
+
 @app.command()
 def list_scans(
-    output: str = typer.Option("/data/scans", "--output", "-o", help="Scans directory"),
+    output: Optional[str] = typer.Option(None, "--output", "-o", help="Scans directory (default: /scans in Docker, scans/ locally)"),
 ) -> None:
     """List previous scan results."""
-    scans_dir = Path(output)
+    scans_dir = Path(output or _default_scans_dir())
     if not scans_dir.exists():
         console.print("[dim]No scans found.[/dim]")
         raise typer.Exit(0)
@@ -398,11 +402,11 @@ def list_scans(
 def report(
     scan_id: Optional[str] = typer.Argument(None, help="Scan directory name"),
     latest: bool = typer.Option(False, "--latest", help="Serve the most recent scan"),
-    output: str = typer.Option("/data/scans", "--output", "-o", help="Scans directory"),
+    output: Optional[str] = typer.Option(None, "--output", "-o", help="Scans directory (default: /scans in Docker, scans/ locally)"),
     port: int = typer.Option(4040, "--port", help="Report server port"),
 ) -> None:
     """Serve the HTML report for a previous scan."""
-    scans_dir = Path(output)
+    scans_dir = Path(output or _default_scans_dir())
 
     if latest:
         scan_dirs = sorted(
@@ -422,7 +426,7 @@ def report(
         console.print(f"[red]No report found in {scan_dir}[/red]")
         raise typer.Exit(1)
 
-    console.print(f"  Serving report from [bold]{scan_dir.name}[/bold]")
+    console.print(f"  Serving report from [bold]{scan_dir.name}[/bold] to http://localhost:{port}/report")
 
     from akashic.report.server import serve_report
     serve_report(scan_dir, port)

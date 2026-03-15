@@ -43,7 +43,7 @@ class ScanConfig:
     llm_api_key: str = ""
     llm_model: str = "claude-sonnet-4.6-20250514"
     llm_base_url: str | None = None
-    output_dir: str = "/data/scans" if os.path.isdir("/data") else "scans"
+    output_dir: str = "/scans" if os.path.isdir("/scans") else "scans"
     report_port: int = 4040
     max_exploration_steps: int = 30
     verbose: bool = False
@@ -101,7 +101,7 @@ class ScanConfig:
             llm_base_url=os.environ.get("AKASHIC_LLM_BASE_URL"),
             output_dir=output_dir or os.environ.get(
                 "AKASHIC_OUTPUT_DIR",
-                "/data/scans" if os.path.isdir("/data") else "scans",
+                "/scans" if os.path.isdir("/scans") else "scans",
             ),
             report_port=report_port,
             verbose=verbose,
