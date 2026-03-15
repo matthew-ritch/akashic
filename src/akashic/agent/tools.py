@@ -83,6 +83,22 @@ class BrowserTools:
             },
         },
         {
+            "name": "click_at",
+            "description": (
+                "Click at a specific pixel coordinate on the page. Use after taking a "
+                "screenshot when you can identify the target visually but not by text. "
+                "Coordinates are relative to the top-left of the viewport."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "integer", "description": "Horizontal pixel coordinate"},
+                    "y": {"type": "integer", "description": "Vertical pixel coordinate"},
+                },
+                "required": ["x", "y"],
+            },
+        },
+        {
             "name": "type_text",
             "description": (
                 "Type text into a standard form input/textarea identified by its "
@@ -271,6 +287,7 @@ class BrowserTools:
         handler = {
             "navigate": self._navigate,
             "click": self._click,
+            "click_at": self._click_at,
             "type_text": self._type_text,
             "keyboard_type": self._keyboard_type,
             "extract_text": self._extract_text,
@@ -523,6 +540,21 @@ class BrowserTools:
         parts.append(context)
         return {"type": "text", "text": "\n\n".join(parts)}
 
+    async def _click_at(self, inp: dict) -> dict:
+        x, y = inp["x"], inp["y"]
+        text_before = await self._page.inner_text("body")
+        await self._page.mouse.click(x, y)
+        await self._page.wait_for_timeout(500)
+        text_after = await self._page.inner_text("body")
+        diff = self._dom_diff(text_before, text_after)
+        self._last_page_text = text_after
+        context = await self._get_page_context()
+        parts = [f"Clicked at ({x}, {y})\nNow at: {self._page.url}"]
+        if diff:
+            parts.append(diff)
+        parts.append(context)
+        return {"type": "text", "text": "\n\n".join(parts)}
+
     async def _type_text(self, inp: dict) -> dict:
         field = inp["field"]
         text = inp["text"]
@@ -624,7 +656,9 @@ class BrowserTools:
         lines = []
         for el in elements:
             if el["type"] == "link":
-                lines.append(f"  [link] {el['text']}")
+                href = el.get("href", "")
+                suffix = f" → {href}" if href else ""
+                lines.append(f"  [link] {el['text']}{suffix}")
             elif el["type"] == "button":
                 lines.append(f"  [button] {el['text']}")
             elif el["type"] == "input":
@@ -810,8 +844,8 @@ class BrowserTools:
         from urllib.parse import urlparse
 
         parsed = urlparse(url)
-        if parsed.hostname and parsed.hostname != self._allowed_domain:
-            return {"type": "text", "text": f"Cannot fetch outside {self._allowed_domain}"}
+        if parsed.hostname and not self._is_allowed_domain(parsed.hostname):
+            return {"type": "text", "text": f"Cannot fetch outside {', '.join(sorted(self._allowed_domains))}"}
 
         try:
             resp = await self._http_client.get(url)
