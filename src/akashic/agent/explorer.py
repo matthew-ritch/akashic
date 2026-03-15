@@ -207,6 +207,11 @@ async def run_exploration(
         use_persistent = config.auth_method == AuthMethod.MANUAL
         user_data_dir = Path(config.output_dir) / ".browser_profile"
 
+        # Resolve storage state file (saved via `akashic login`)
+        storage_state_path = None
+        if config.auth_method == AuthMethod.STORAGE_STATE and config.auth_state_path:
+            storage_state_path = config.auth_state_path
+
         if use_persistent:
             user_data_dir.mkdir(parents=True, exist_ok=True)
             context = await pw.chromium.launch_persistent_context(
@@ -232,7 +237,7 @@ async def run_exploration(
                 headless=config.headless,
                 args=chromium_args,
             )
-            context = await browser.new_context(
+            ctx_kwargs: dict = dict(
                 viewport={"width": 1280, "height": 900},
                 user_agent=(
                     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -241,6 +246,9 @@ async def run_exploration(
                 ),
                 permissions=["camera", "microphone"],
             )
+            if storage_state_path:
+                ctx_kwargs["storage_state"] = storage_state_path
+            context = await browser.new_context(**ctx_kwargs)
             page = await context.new_page()
 
         # Navigate to target first (manual auth needs a visible page).
@@ -252,7 +260,7 @@ async def run_exploration(
             await page.goto(config.target_url, wait_until="commit", timeout=15000)
 
         # Auth
-        await handle_auth(page, context, config, on_prompt=on_auth_prompt)
+        await handle_auth(page, config, on_prompt=on_auth_prompt)
 
         # Remove browser-extension injected overlays (shadow DOM hosts from
         # extensions like Loom, Grammarly, etc.) that block page interaction.

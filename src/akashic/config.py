@@ -6,12 +6,22 @@ from enum import Enum
 from pathlib import Path
 
 
+# Default directory for persisted auth state files.
+AUTH_STATE_DIR = Path.home() / ".akashic" / "auth"
+
+
+def auth_state_path_for_url(url: str) -> Path:
+    """Return the auth state file path for a given URL's domain."""
+    from urllib.parse import urlparse
+    host = urlparse(url).hostname or "unknown"
+    slug = host.replace(".", "-")
+    return AUTH_STATE_DIR / f"{slug}.json"
+
+
 class AuthMethod(str, Enum):
     NONE = "none"
-    FORM = "form"
-    COOKIE = "cookie"
-    LOCAL_STORAGE = "local_storage"
     MANUAL = "manual"
+    STORAGE_STATE = "storage_state"
 
 
 DEFAULT_PERSONA = "target"
@@ -29,17 +39,7 @@ class ScanConfig:
     persona: str
     persona_description: str
     auth_method: AuthMethod = AuthMethod.NONE
-    login_url: str | None = None
-    username: str | None = None
-    password: str | None = None
-    session_cookie_name: str | None = None
-    session_cookie_value: str | None = None
-    # Optional override for the cookie domain (e.g. ".loom.com").
-    # When None, auth._auth_cookie derives a dot-prefixed root domain automatically.
-    session_cookie_domain: str | None = None
-    # localStorage-based JWT auth (AKASHIC_AUTH_METHOD=local_storage)
-    local_storage_key: str | None = None
-    local_storage_value: str | None = None
+    auth_state_path: str | None = None
     llm_api_key: str = ""
     llm_model: str = "claude-sonnet-4.6-20250514"
     llm_base_url: str | None = None
@@ -74,16 +74,14 @@ class ScanConfig:
         auth_method = AuthMethod(
             os.environ.get("AKASHIC_AUTH_METHOD", "none").lower()
         )
-        login_url = os.environ.get("AKASHIC_LOGIN_URL")
-        username = os.environ.get("AKASHIC_TARGET_USERNAME")
-        password = os.environ.get("AKASHIC_TARGET_PASSWORD")
 
-        # If creds are present but no explicit method, use form
-        if auth_method == AuthMethod.NONE and username and password:
-            auth_method = AuthMethod.FORM
-        # If localStorage key+value are present but no explicit method, use local_storage
-        if auth_method == AuthMethod.NONE and os.environ.get("AKASHIC_LOCAL_STORAGE_KEY") and os.environ.get("AKASHIC_LOCAL_STORAGE_VALUE"):
-            auth_method = AuthMethod.LOCAL_STORAGE
+        # Auto-detect saved auth state if no explicit auth method was set
+        auth_state_file = os.environ.get("AKASHIC_AUTH_STATE_FILE")
+        if not auth_state_file and auth_method == AuthMethod.NONE:
+            auto_path = auth_state_path_for_url(target_url)
+            if auto_path.exists():
+                auth_method = AuthMethod.STORAGE_STATE
+                auth_state_file = str(auto_path)
 
         # Manual auth requires a visible browser
         headless_resolved = headless
@@ -95,14 +93,7 @@ class ScanConfig:
             persona=persona_name,
             persona_description=persona_description,
             auth_method=auth_method,
-            login_url=login_url,
-            username=username,
-            password=password,
-            session_cookie_name=os.environ.get("AKASHIC_SESSION_COOKIE_NAME"),
-            session_cookie_value=os.environ.get("AKASHIC_SESSION_COOKIE_VALUE"),
-            session_cookie_domain=os.environ.get("AKASHIC_SESSION_COOKIE_DOMAIN"),
-            local_storage_key=os.environ.get("AKASHIC_LOCAL_STORAGE_KEY"),
-            local_storage_value=os.environ.get("AKASHIC_LOCAL_STORAGE_VALUE"),
+            auth_state_path=auth_state_file,
             llm_api_key=os.environ.get("AKASHIC_LLM_API_KEY", ""),
             llm_model=os.environ.get(
                 "AKASHIC_LLM_MODEL", "claude-sonnet-4-20250514"

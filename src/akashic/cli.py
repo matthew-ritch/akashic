@@ -426,3 +426,66 @@ def report(
 
     from akashic.report.server import serve_report
     serve_report(scan_dir, port)
+
+
+@app.command()
+def login(
+    url: str = typer.Argument(..., help="URL of the web app to log into"),
+) -> None:
+    """Log into a web app and save the session for future scans.
+
+    Opens a browser window. Log in normally, then press ENTER in the terminal.
+    The session (cookies, localStorage) is saved to ~/.akashic/auth/ so
+    subsequent `akashic scan` commands for this domain authenticate automatically.
+    """
+    url = _validate_url(url)
+    asyncio.run(_run_login(url))
+
+
+async def _run_login(url: str) -> None:
+    """Open a headed browser, let the user log in, save auth state."""
+    from playwright.async_api import async_playwright
+    from akashic.agent.auth import save_auth_state
+    from akashic.config import auth_state_path_for_url
+
+    dest = auth_state_path_for_url(url)
+
+    console.print()
+    console.print("[bold]◈ Akashic — Login[/bold]")
+    console.print()
+    console.print(f"  Opening [bold]{url}[/bold] in a browser.")
+    console.print("  Log in normally, then come back here and press [bold]ENTER[/bold].")
+    console.print()
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(
+            headless=False,
+            args=[
+                "--disable-infobars",
+                "--disable-blink-features=AutomationControlled",
+            ],
+        )
+        context = await browser.new_context(
+            viewport={"width": 1280, "height": 900},
+            user_agent=(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/120.0.0.0 Safari/537.36"
+            ),
+        )
+        page = await context.new_page()
+
+        try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=15000)
+        except Exception:
+            await page.goto(url, wait_until="commit", timeout=15000)
+
+        # Wait for user to log in
+        await asyncio.get_event_loop().run_in_executor(None, input)
+
+        await save_auth_state(context, str(dest))
+        await browser.close()
+
+    console.print(f"  ✓ Session saved to [dim]{dest}[/dim]")
+    console.print(f"  Future scans of this domain will use it automatically.")
+    console.print()
