@@ -327,7 +327,7 @@ def render_diff_report(
             else:
                 num_link = f'<span class="src-num">{i}</span>'
             items += f'<li id="src-i{i}">{num_link} {detail}</li>'
-        sources_html += f'<div class="src-block"><p class="src-heading">Spec sources</p><ul class="src-list">{items}</ul></div>'
+        sources_html += f'<div class="src-block"><p class="src-heading">Specification sources</p><ul class="src-list">{items}</ul></div>'
     if m_sources:
         items = ""
         for i, src in enumerate(m_sources, 1):
@@ -346,7 +346,18 @@ def render_diff_report(
             else:
                 num_link = f'<span class="src-num">{i}</span>'
             items += f'<li id="src-m{i}">{num_link} {detail}</li>'
-        sources_html += f'<div class="src-block"><p class="src-heading">Observed sources</p><ul class="src-list">{items}</ul></div>'
+        sources_html += f'<div class="src-block"><p class="src-heading">Reality sources</p><ul class="src-list">{items}</ul></div>'
+
+    # Headline insight
+    headline_html = ""
+    if diff.headline:
+        headline_html = f'<p class="headline">{_esc(diff.headline)}</p>'
+
+    # TL;DR findings
+    tldr_html = ""
+    if diff.tldr:
+        items = "".join(f"<li>{_esc(item)}</li>" for item in diff.tldr)
+        tldr_html = f'<div class="tldr"><p class="tldr-heading">Key findings</p><ul>{items}</ul></div>'
 
     return _TEMPLATE.format(
         target_host=_esc(host),
@@ -354,6 +365,8 @@ def render_diff_report(
         timestamp=_esc(meta.timestamp),
         overall_score=overall_display,
         overall_cls=_overall_color_cls(overall),
+        headline=headline_html,
+        tldr=tldr_html,
         sections=sections_html,
         sources=sources_html,
     )
@@ -388,8 +401,8 @@ def _render_field(
 
     html += '<div class="fd-body">'
     html += '<div class="fd-pair">'
-    html += f'<div class="fd-col fd-int"><p class="fd-col-label">Spec</p><div class="fd-val">{intended_html}</div></div>'
-    html += f'<div class="fd-col fd-imp"><p class="fd-col-label">Observed</p><div class="fd-val">{implicit_html}</div></div>'
+    html += f'<div class="fd-col fd-int"><p class="fd-col-label">Specification</p><div class="fd-val">{intended_html}</div></div>'
+    html += f'<div class="fd-col fd-imp"><p class="fd-col-label">Reality</p><div class="fd-val">{implicit_html}</div></div>'
     html += '</div>'
 
     if fd.note:
@@ -451,6 +464,50 @@ _TEMPLATE = """\
   .clr-2 {{ color: #5a4a2d; }}
   .clr-1 {{ color: #5a2d2d; }}
   .clr-0 {{ color: #4a1a1a; }}
+
+  /* ── premise ── */
+  .premise {{
+    font-size: 15px;
+    line-height: 1.65;
+    opacity: 0.55;
+    max-width: 600px;
+    margin-bottom: 2.5rem;
+  }}
+  .premise strong {{ opacity: 1; font-weight: 500; }}
+
+  /* ── headline ── */
+  .headline {{
+    font-size: 16px;
+    line-height: 1.55;
+    max-width: 600px;
+    margin-bottom: 0.5rem;
+    font-weight: 400;
+  }}
+
+  /* ── tldr ── */
+  .tldr {{
+    margin-bottom: 3rem;
+  }}
+  .tldr-heading {{
+    font-size: 13px;
+    font-weight: 500;
+    opacity: 0.3;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 0.5rem;
+  }}
+  .tldr ul {{
+    margin: 0;
+    padding-left: 1.2em;
+    font-size: 15px;
+    line-height: 1.65;
+    opacity: 0.55;
+    max-width: 600px;
+  }}
+  .tldr ul li {{
+    margin-bottom: 0.35rem;
+    list-style: disc;
+  }}
 
   /* ── overall ── */
   .overall {{
@@ -779,13 +836,17 @@ _TEMPLATE = """\
 
 <div class="hdr">
   <p class="hdr-brand">Akashic</p>
-  <h1>Alignment &mdash; {target_host}</h1>
-  <p>Spec vs. observed product &middot; {timestamp}</p>
+  <h1>{target_host}</h1>
+  <p>{timestamp}</p>
 </div>
+
+<p class="premise">We navigated <strong>{target_host}</strong> the way a new user would &mdash; blind, no context, just clicking around. Then we compared what the product actually communicates against its spec. Below is where reality matches the plan, and where it has drifted.</p>
 
 <div class="overall {overall_cls}">{overall_score}<span style="font-size:24px;opacity:0.25"> / 4</span></div>
 <p class="overall-sub">overall alignment</p>
+{headline}
 
+{tldr}
 {sections}
 
 <div class="sources">

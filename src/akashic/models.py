@@ -167,6 +167,8 @@ class SpecDiff(BaseModel):
     workflows: SectionDiff = SectionDiff()
     onboarding: SectionDiff = SectionDiff()
     emotional_register: SectionDiff = SectionDiff()
+    headline: str = ""  # One-sentence interpretive headline for the overall score
+    tldr: list[str] = []  # 3-5 bullet key findings / tensions
 
 
 # ── scan result metadata ──

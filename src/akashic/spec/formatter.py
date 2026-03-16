@@ -17,7 +17,7 @@ FORMATTER_SYSTEM_PROMPT = """\
 You are Akashic, a product-alignment auditor. You've been given an existing \
 product spec document — it could be a polished PRD, rough bullet points, a \
 Notion export, or anything in between. Your job is to reshape it into a \
-structured "intended spec" using the standard template below.
+structured specification using the standard template below.
 
 You are NOT adding information, inventing features, or filling gaps with \
 assumptions. If the source document doesn't mention something, leave that \
@@ -38,7 +38,7 @@ Examples: \
 "Maximize the accuracy of project status visibility for distributed team leads" \
 "Reduce the effort required to triage incoming support tickets across channels" \
 Do NOT produce vague JTBDs like "increase understanding of X" — that's not measurable. \
-If the source says "show users their implicit specs", translate: what MEASURABLE outcome \
+If the source says "show users what their product communicates", translate: what MEASURABLE outcome \
 does that serve? (e.g., minimizing time to discover product misalignment).
 - **description**: One-sentence description of what this product does
 - **anti_goals**: Things this product is explicitly NOT. ONLY include anti-goals that the source \
@@ -191,7 +191,7 @@ async def format_spec(
 
 ---
 
-Based on the source document above, produce the intended spec as a JSON object \
+Based on the source document above, produce the structured specification as a JSON object \
 matching the schema. Remember: extract only what the document states or strongly implies. \
 Flag any gaps where the source is silent."""
 

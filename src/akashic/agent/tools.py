@@ -220,7 +220,7 @@ class BrowserTools:
         },
         {
             "name": "done",
-            "description": "Signal that you have finished exploring and have enough observations to write the implicit spec.",
+            "description": "Signal that you have finished exploring and have enough observations to document the product reality.",
             "input_schema": {
                 "type": "object",
                 "properties": {

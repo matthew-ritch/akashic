@@ -41,8 +41,8 @@ def _downsize_for_synthesis(img_data: dict, max_dim: int = _SYNTHESIS_MAX_DIM) -
 
 SYNTHESIS_SYSTEM_PROMPT = """\
 You are Akashic, a product-alignment auditor. You've just finished exploring a \
-web application as a specific persona. Your job is to fill in an "implicit spec" — \
-what the product *actually communicates* through its UI, information hierarchy, \
+web application as a specific persona. Your job is to document the product's \
+reality — what it *actually communicates* through its UI, information hierarchy, \
 workflows, and emotional register.
 
 You are NOT speculating about what the product *should* be. You are reporting \
@@ -243,7 +243,7 @@ async def synthesize_spec(
     screenshots_dir: Path,
     screenshot_data: list[dict] | None = None,
 ) -> tuple[ImplicitSpec, list[str]]:
-    """Make a single LLM call to synthesize the implicit spec from exploration data."""
+    """Make a single LLM call to synthesize the product reality from exploration data."""
     llm = create_llm_client(
         api_key=config.llm_api_key,
         model=config.llm_model,
@@ -261,7 +261,7 @@ async def synthesize_spec(
 ## Exploration Transcript
 {exploration_transcript}
 
-Based on the site map and your exploration transcript above, produce the implicit spec as a JSON object \
+Based on the site map and your exploration transcript above, produce the product reality as a JSON object \
 matching the schema. Remember: report only what the UI actually communicates, not what you think it should be."""
 
     # Build multimodal user message with screenshots if available

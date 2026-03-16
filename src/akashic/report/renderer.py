@@ -20,7 +20,7 @@ def render_cli_output(result: dict, console: Console) -> None:
     meta: ScanMeta = result["meta"]
 
     console.print()
-    console.print(f"  Generating implicit spec as \"{meta.persona}\" ...")
+    console.print(f"  Documenting product reality as \"{meta.persona}\" ...")
     console.print()
     console.rule(style="dim")
     console.print()
@@ -513,7 +513,7 @@ _HTML_TEMPLATE = """\
 
   <div class="footer">
     <div class="footer-left">Akashic v0</div>
-    <div class="footer-right">Implicit spec generated from blind navigation</div>
+    <div class="footer-right">Product reality from blind navigation</div>
   </div>
 
 <script>

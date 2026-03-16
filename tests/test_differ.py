@@ -589,8 +589,8 @@ class TestAnalyzeDiff:
         # Verify both full specs are in the prompt
         call_args = mock_llm.chat.call_args
         user_msg = call_args.kwargs["messages"][0]["content"]
-        assert "Full Intended Spec" in user_msg
-        assert "Full Implicit Spec" in user_msg
+        assert "Full Specification" in user_msg
+        assert "Full Product Reality" in user_msg
         assert '"jtbd": "search"' in user_msg
         assert '"jtbd": "browse"' in user_msg
 

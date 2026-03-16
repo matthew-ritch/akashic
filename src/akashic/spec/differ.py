@@ -14,22 +14,22 @@ from akashic.models import FieldDiff, ImplicitSpec, SectionDiff, SpecDiff
 logger = logging.getLogger("akashic.differ")
 
 _HOLISTIC_DIFF_PROMPT = """\
-You are a product-alignment auditor. You are comparing an INTENDED spec (what \
-the team planned) against an IMPLICIT spec (what the product actually \
-communicates to users who visit it).
+You are a product-alignment auditor. You are comparing a SPECIFICATION (what \
+the team planned) against REALITY (what the product actually communicates to \
+users who visit it).
 
-You have BOTH complete specs as context. A structural pre-pass has flagged \
+You have BOTH complete documents as context. A structural pre-pass has flagged \
 fields that need your assessment. For each field you'll see:
 - The field key (e.g., "product_identity.jtbd")
 - The pre-pass status (drift, missing_intended, missing_implicit)
-- The intended and implicit values for that specific field
+- The specification and reality values for that specific field
 
-YOUR JOB: assess each field using the FULL CONTEXT of both specs — not just \
-the isolated field values. This is critical:
+YOUR JOB: assess each field using the FULL CONTEXT of both documents — not \
+just the isolated field values. This is critical:
 - A field marked "missing_implicit" in one section may be covered in a \
-different section of the implicit spec. If so, mark it "aligned" with a note.
+different section of the product reality. If so, mark it "aligned" with a note.
 - A field marked "missing_intended" may be implied by another part of the \
-intended spec. If so, mark it "aligned" or "minor_drift."
+specification. If so, mark it "aligned" or "minor_drift."
 - A "drift" field may actually be aligned once you see the bigger picture.
 
 For each field, return a JSON object:
@@ -38,29 +38,31 @@ For each field, return a JSON object:
   - "aligned" — same meaning, covered adequately (possibly in a different section)
   - "minor_drift" — core intent preserved but a genuine nuance gap exists
   - "major_drift" — genuine contradiction: the product actively communicates \
-something that conflicts with the intended spec
-  - "missing_intended" — implicit spec surfaces something genuinely not in \
-the intended spec anywhere (new information)
-  - "missing_implicit" — intended spec expects something the product truly \
-fails to communicate anywhere
-- **note**: 1-2 sentences explaining your assessment. Reference actual content.
+something that conflicts with the specification
+  - "missing_intended" — the product surfaces something genuinely not in \
+the specification anywhere (new information)
+  - "missing_implicit" — the specification expects something the product \
+truly fails to communicate anywhere
+- **note**: 1-2 sentences explaining your assessment. Reference actual content. \
+IMPORTANT: Use the terms "the spec" and "the product" (never "intended" or \
+"implicit") so your notes are readable by anyone.
 
 Return a JSON array. Example:
 ```
 [
-  {{"key": "product_identity.jtbd", "status": "aligned", "note": "Both describe minimizing analytics complexity; intended says 'without compromising privacy,' implicit says 'while maximizing privacy compliance' — same idea, different framing."}},
-  {{"key": "target_user.work_context", "status": "minor_drift", "note": "Intended describes audience by org type (indie devs, small teams) while implicit describes by need (privacy-compliant analytics). Same people, but product doesn't surface the org-type framing."}}
+  {{"key": "product_identity.jtbd", "status": "aligned", "note": "Both describe minimizing analytics complexity; the spec says 'without compromising privacy,' the product says 'while maximizing privacy compliance' — same idea, different framing."}},
+  {{"key": "target_user.work_context", "status": "minor_drift", "note": "The spec describes the audience by org type (indie devs, small teams) while the product describes by need (privacy-compliant analytics). Same people, but the product doesn't surface the org-type framing."}}
 ]
 ```
 
 Calibration rules:
 - **Angle ≠ conflict.** Different framings of the same truth (e.g., privacy as \
 ethics vs. privacy as product constraint) = "aligned" or at most "minor_drift."
-- **More coverage ≠ drift.** The implicit spec seeing more pages, features, or \
-journeys than the intended anticipated is not misalignment — the intended was \
-simply incomplete. Only flag drift where implicit CONTRADICTS intended.
+- **More coverage ≠ drift.** The product showing more pages, features, or \
+journeys than the spec anticipated is not misalignment — the spec was \
+simply incomplete. Only flag drift where the product CONTRADICTS the spec.
 - **Cross-reference sections.** Before confirming "missing," check whether the \
-content appears ANYWHERE in the other spec under a different section or field.
+content appears ANYWHERE in the other document under a different section or field.
 - **Reserve major_drift for genuine contradiction.** The product says X when the \
 spec says NOT-X, or the spec's PRIMARY claim is absent from the entire product.
 - **For list fields** (anti_goals, feature_stack, journeys, etc.), assess whether \
@@ -69,21 +71,35 @@ the lists are in TENSION, not just whether they cover different ground.
 
 AFTER the field assessments, append exactly 6 additional entries — one per \
 section — with a numeric alignment score from 0 to 4:
-  4 = Perfect alignment — intended and implicit match in meaning and emphasis
+  4 = Perfect alignment — spec and product match in meaning and emphasis
   3 = Aligned in intent, minor execution gap — same goals but small nuances \
       missing or differently expressed
   2 = Moderate drift — core intent partially preserved but notable gaps in \
       execution or emphasis
   1 = Significant drift — major gaps in both intent and execution; product \
       communicates substantially different things
-  0 = Misaligned — product actively contradicts or ignores the intended spec
+  0 = Misaligned — product actively contradicts or ignores the specification
 
 Use this format for each section score entry:
-{{"key": "product_identity._score", "score": 3, "note": "Core positioning aligns; privacy framing differs slightly between ethics-driven (intended) and feature-driven (implicit)."}}
+{{"key": "product_identity._score", "score": 3, "note": "Core positioning aligns; privacy framing differs slightly between ethics-driven (spec) and feature-driven (product)."}}
 
 The 6 keys must be: product_identity._score, target_user._score, \
 value_hierarchy._score, workflows._score, onboarding._score, \
-emotional_register._score.\
+emotional_register._score.
+
+FINALLY, append two more entries:
+
+1. A **headline** — one sentence that interprets the overall alignment for \
+a product leader. Don't just restate the score; surface the most interesting \
+tension or insight. Example: "Plausible ships what it promises, but leads \
+with privacy where the spec leads with simplicity."
+Format: {{"key": "_headline", "text": "..."}}
+
+2. A **tldr** — 3 to 5 bullet points summarizing the most notable findings, \
+tensions, or gaps. Each bullet should be one concise sentence a product \
+leader can scan in seconds. Focus on the "so what" — what's interesting, \
+surprising, or actionable.
+Format: {{"key": "_tldr", "items": ["...", "...", "..."]}}\
 """
 
 
@@ -248,15 +264,15 @@ async def analyze_diff(
     for key, fd in nontrivial:
         field_lines.append(f"### {key}")
         field_lines.append(f"**Pre-pass status:** {fd.status}")
-        field_lines.append(f"**Intended:** {_format_value(fd.intended)}")
-        field_lines.append(f"**Implicit:** {_format_value(fd.implicit)}")
+        field_lines.append(f"**Specification:** {_format_value(fd.intended)}")
+        field_lines.append(f"**Reality:** {_format_value(fd.implicit)}")
         field_lines.append("")
 
     user_text = f"""\
-## Full Intended Spec
+## Full Specification
 {intended_json}
 
-## Full Implicit Spec
+## Full Product Reality
 {implicit_json}
 
 ## Fields Requiring Assessment
@@ -322,6 +338,14 @@ Return a JSON array with one entry per field."""
                 note = entry.get("note", "")
                 if note and not section.flags.note:
                     section.flags.note = note
+
+    # Apply headline and TL;DR
+    if "_headline" in analysis_map:
+        diff.headline = analysis_map["_headline"].get("text", "")
+    if "_tldr" in analysis_map:
+        items = analysis_map["_tldr"].get("items", [])
+        if isinstance(items, list):
+            diff.tldr = [str(i) for i in items]
 
     return diff
 

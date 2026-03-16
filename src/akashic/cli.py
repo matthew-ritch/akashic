@@ -74,10 +74,10 @@ def scan(
     ),
     spec: Optional[str] = typer.Option(
         None, "--spec",
-        help="Path to an existing product spec document (any format) to diff against the implicit spec",
+        help="Path to an existing product spec document (any format) to diff against the product reality",
     ),
 ) -> None:
-    """Scan a web app and generate its implicit spec."""
+    """Scan a web app and document its product reality."""
     if resume:
         _resume_synthesis(resume, port=port, no_report=no_report)
         return
@@ -363,7 +363,7 @@ async def _run_scan(
     # Format intended spec if source document was provided
     intended_spec = None
     if spec_text:
-        console.print("  ├─ [dim]formatter: adapting intended spec[/dim]")
+        console.print("  ├─ [dim]formatter: structuring specification[/dim]")
         from akashic.spec.formatter import format_spec
         intended_spec = await format_spec(
             spec_text=spec_text,
@@ -374,7 +374,7 @@ async def _run_scan(
         (scan_dir / "intended_spec.json").write_text(
             intended_spec.model_dump_json(indent=2)
         )
-        console.print("  ├─ [dim]formatter: intended spec saved[/dim]")
+        console.print("  ├─ [dim]formatter: specification saved[/dim]")
 
     # Diff intended vs implicit if both exist
     spec_diff = None
@@ -508,16 +508,16 @@ def report(
 
 @app.command(name="diff")
 def diff_cmd(
-    intended_file: str = typer.Argument(..., help="Path to the intended spec JSON"),
-    implicit_file: str = typer.Argument(..., help="Path to the implicit spec JSON"),
+    intended_file: str = typer.Argument(..., help="Path to the specification JSON"),
+    implicit_file: str = typer.Argument(..., help="Path to the product reality JSON"),
     output: Optional[str] = typer.Option(
         None, "--output", "-o",
         help="Output path for the diff JSON (default: prints to stdout)",
     ),
 ) -> None:
-    """Diff an intended spec against an implicit spec.
+    """Diff a specification against product reality.
 
-    Both files should be ImplicitSpec JSON (as produced by `akashic scan` or
+    Both files should be spec JSON (as produced by `akashic scan` or
     `akashic format-spec`). Outputs a structured diff with semantic analysis
     of each field.
     """
@@ -543,8 +543,8 @@ def diff_cmd(
 
     console.print()
     console.print("[bold]◈ Akashic[/bold] — Diff specs")
-    console.print(f"  Intended: [dim]{intended_path}[/dim]")
-    console.print(f"  Implicit: [dim]{implicit_path}[/dim]")
+    console.print(f"  Specification: [dim]{intended_path}[/dim]")
+    console.print(f"  Reality:       [dim]{implicit_path}[/dim]")
     console.print()
 
     spec_diff = asyncio.run(_run_diff(intended, implicit, config))
@@ -592,7 +592,7 @@ def format_spec_cmd(
 
     Takes any spec document (PRD, bullet points, Notion export, etc.) and
     reshapes it into the structured JSON template used for diffing against
-    implicit specs.
+    product reality.
     """
     spec_path = Path(spec_file).expanduser()
     if not spec_path.exists():
@@ -614,7 +614,7 @@ def format_spec_cmd(
         raise typer.Exit(1)
 
     console.print()
-    console.print("[bold]◈ Akashic[/bold] — Format intended spec")
+    console.print("[bold]◈ Akashic[/bold] — Format specification")
     console.print(f"  Source: [dim]{spec_path}[/dim]")
     console.print()
     console.print("  ├─ [dim]formatting spec...[/dim]")
