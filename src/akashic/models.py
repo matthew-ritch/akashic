@@ -141,6 +141,33 @@ class ImplicitSpec(BaseModel):
     sources: list[Source] = []
 
 
+# ── spec diff (same shape as ImplicitSpec, FieldDiff at each leaf) ──
+
+
+class FieldDiff(BaseModel):
+    """Comparison of a single field between intended and implicit specs."""
+    intended: str | int | list | dict | None = None
+    implicit: str | int | list | dict | None = None
+    status: str = ""  # aligned | drift | missing_intended | missing_implicit | both_empty
+    note: str = ""  # LLM explanation for drift fields
+
+
+class SectionDiff(BaseModel):
+    """Comparison of a spec section. Keys mirror the section's fields."""
+    fields: dict[str, FieldDiff] = {}
+    flags: FieldDiff = FieldDiff()
+
+
+class SpecDiff(BaseModel):
+    """Full spec diff — same shape as ImplicitSpec, FieldDiff at each leaf."""
+    product_identity: SectionDiff = SectionDiff()
+    target_user: SectionDiff = SectionDiff()
+    value_hierarchy: SectionDiff = SectionDiff()
+    workflows: SectionDiff = SectionDiff()
+    onboarding: SectionDiff = SectionDiff()
+    emotional_register: SectionDiff = SectionDiff()
+
+
 # ── scan result metadata ──
 
 

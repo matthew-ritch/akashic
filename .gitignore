@@ -9,3 +9,4 @@ dist/
 !readme.md
 .DS_Store
 .coverage
+*.json

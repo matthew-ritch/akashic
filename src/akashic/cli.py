@@ -72,6 +72,10 @@ def scan(
         False, "--debug",
         help="Log all tool inputs and outputs to stderr for debugging",
     ),
+    spec: Optional[str] = typer.Option(
+        None, "--spec",
+        help="Path to an existing product spec document (any format) to diff against the implicit spec",
+    ),
 ) -> None:
     """Scan a web app and generate its implicit spec."""
     if resume:
@@ -111,6 +115,18 @@ def scan(
         )
         raise typer.Exit(1)
 
+    # Read spec file if provided
+    spec_text: str | None = None
+    if spec:
+        spec_path = Path(spec).expanduser()
+        if not spec_path.exists():
+            console.print(f"[red]Error:[/red] Spec file not found: {spec_path}")
+            raise typer.Exit(1)
+        spec_text = spec_path.read_text()
+        if not spec_text.strip():
+            console.print(f"[red]Error:[/red] Spec file is empty: {spec_path}")
+            raise typer.Exit(1)
+
     # Create scan output directory
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S")
     hostname = _sanitize_hostname(url)
@@ -125,7 +141,7 @@ def scan(
     console.print(f"  Scanning [bold]{url}[/bold] ...")
 
     start = time.time()
-    result = asyncio.run(_run_scan(config, scan_dir, scan_start=start))
+    result = asyncio.run(_run_scan(config, scan_dir, scan_start=start, spec_text=spec_text))
     elapsed = time.time() - start
 
     console.print(f"  [dim]Done in {elapsed:.0f}s[/dim]")
@@ -272,8 +288,13 @@ async def _run_synthesis_only(
     return {"spec": implicit_spec, "meta": meta, "site_map": site_map}
 
 
-async def _run_scan(config: ScanConfig, scan_dir: Path, scan_start: float = 0.0) -> dict:
-    """Run the full scan pipeline: auth → recon → explore → synthesize."""
+async def _run_scan(
+    config: ScanConfig,
+    scan_dir: Path,
+    scan_start: float = 0.0,
+    spec_text: str | None = None,
+) -> dict:
+    """Run the full scan pipeline: auth → recon → explore → synthesize → (format spec)."""
     from akashic.agent.explorer import run_exploration
     from akashic.spec.synthesizer import synthesize_spec
     from akashic.models import ScanMeta
@@ -337,6 +358,40 @@ async def _run_scan(config: ScanConfig, scan_dir: Path, scan_start: float = 0.0)
         implicit_spec.model_dump_json(indent=2)
     )
 
+    # Format intended spec if source document was provided
+    intended_spec = None
+    if spec_text:
+        console.print("  ├─ [dim]formatter: adapting intended spec[/dim]")
+        from akashic.spec.formatter import format_spec
+        intended_spec = await format_spec(
+            spec_text=spec_text,
+            api_key=config.llm_api_key,
+            model=config.llm_model,
+            base_url=config.llm_base_url,
+        )
+        (scan_dir / "intended_spec.json").write_text(
+            intended_spec.model_dump_json(indent=2)
+        )
+        console.print("  ├─ [dim]formatter: intended spec saved[/dim]")
+
+    # Diff intended vs implicit if both exist
+    spec_diff = None
+    if intended_spec is not None:
+        from akashic.spec.differ import diff_specs, analyze_drift
+        console.print("  ├─ [dim]diff: structural comparison[/dim]")
+        spec_diff = diff_specs(intended=intended_spec, implicit=implicit_spec)
+        console.print("  ├─ [dim]diff: analyzing drift fields[/dim]")
+        spec_diff = await analyze_drift(
+            diff=spec_diff,
+            api_key=config.llm_api_key,
+            model=config.llm_model,
+            base_url=config.llm_base_url,
+        )
+        (scan_dir / "spec_diff.json").write_text(
+            spec_diff.model_dump_json(indent=2)
+        )
+        console.print("  ├─ [dim]diff: saved[/dim]")
+
     # Save metadata
     meta = ScanMeta(
         timestamp=scan_dir.name.split("_")[0],
@@ -360,6 +415,8 @@ async def _run_scan(config: ScanConfig, scan_dir: Path, scan_start: float = 0.0)
 
     return {
         "spec": implicit_spec,
+        "intended_spec": intended_spec,
+        "spec_diff": spec_diff,
         "meta": meta,
         "site_map": site_map,
         "exploration_log": exploration_log,
@@ -430,6 +487,145 @@ def report(
 
     from akashic.report.server import serve_report
     serve_report(scan_dir, port)
+
+
+@app.command(name="diff")
+def diff_cmd(
+    intended_file: str = typer.Argument(..., help="Path to the intended spec JSON"),
+    implicit_file: str = typer.Argument(..., help="Path to the implicit spec JSON"),
+    output: Optional[str] = typer.Option(
+        None, "--output", "-o",
+        help="Output path for the diff JSON (default: prints to stdout)",
+    ),
+) -> None:
+    """Diff an intended spec against an implicit spec.
+
+    Both files should be ImplicitSpec JSON (as produced by `akashic scan` or
+    `akashic format-spec`). Outputs a structured diff with semantic analysis
+    of each field.
+    """
+    from akashic.models import ImplicitSpec
+
+    intended_path = Path(intended_file).expanduser()
+    implicit_path = Path(implicit_file).expanduser()
+    for p in (intended_path, implicit_path):
+        if not p.exists():
+            console.print(f"[red]Error:[/red] File not found: {p}")
+            raise typer.Exit(1)
+
+    intended = ImplicitSpec.model_validate_json(intended_path.read_text())
+    implicit = ImplicitSpec.model_validate_json(implicit_path.read_text())
+
+    config = ScanConfig.from_env_and_args(target_url="https://placeholder.local")
+    if not config.llm_api_key:
+        console.print(
+            "[red]Error:[/red] AKASHIC_LLM_API_KEY not set. "
+            "Add it to your .env file or environment.",
+        )
+        raise typer.Exit(1)
+
+    console.print()
+    console.print("[bold]◈ Akashic[/bold] — Diff specs")
+    console.print(f"  Intended: [dim]{intended_path}[/dim]")
+    console.print(f"  Implicit: [dim]{implicit_path}[/dim]")
+    console.print()
+
+    spec_diff = asyncio.run(_run_diff(intended, implicit, config))
+
+    diff_json = spec_diff.model_dump_json(indent=2)
+
+    if output:
+        out_path = Path(output).expanduser()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(diff_json)
+        console.print(f"  └─ [dim]saved to {out_path}[/dim]")
+    else:
+        console.print(diff_json)
+
+    console.print()
+
+
+async def _run_diff(intended: "ImplicitSpec", implicit: "ImplicitSpec", config: ScanConfig) -> "SpecDiff":
+    """Run structural diff + LLM drift analysis."""
+    from akashic.spec.differ import diff_specs, analyze_drift
+    console.print("  ├─ [dim]structural diff[/dim]")
+    spec_diff = diff_specs(intended=intended, implicit=implicit)
+    console.print("  ├─ [dim]analyzing drift fields[/dim]")
+    spec_diff = await analyze_drift(
+        diff=spec_diff,
+        api_key=config.llm_api_key,
+        model=config.llm_model,
+        base_url=config.llm_base_url,
+    )
+    console.print("  └─ [dim]done[/dim]")
+    return spec_diff
+
+
+@app.command(name="format-spec")
+def format_spec_cmd(
+    spec_file: str = typer.Argument(..., help="Path to an existing product spec document (any format)"),
+    output: Optional[str] = typer.Option(
+        None, "--output", "-o",
+        help="Output path for the formatted spec JSON (default: prints to stdout)",
+    ),
+) -> None:
+    """Adapt an existing product spec into the standard Akashic template.
+
+    Takes any spec document (PRD, bullet points, Notion export, etc.) and
+    reshapes it into the structured JSON template used for diffing against
+    implicit specs.
+    """
+    spec_path = Path(spec_file).expanduser()
+    if not spec_path.exists():
+        console.print(f"[red]Error:[/red] Spec file not found: {spec_path}")
+        raise typer.Exit(1)
+
+    spec_text = spec_path.read_text()
+    if not spec_text.strip():
+        console.print(f"[red]Error:[/red] Spec file is empty: {spec_path}")
+        raise typer.Exit(1)
+
+    from akashic.config import ScanConfig
+    config = ScanConfig.from_env_and_args(target_url="https://placeholder.local")
+    if not config.llm_api_key:
+        console.print(
+            "[red]Error:[/red] AKASHIC_LLM_API_KEY not set. "
+            "Add it to your .env file or environment.",
+        )
+        raise typer.Exit(1)
+
+    console.print()
+    console.print("[bold]◈ Akashic[/bold] — Format intended spec")
+    console.print(f"  Source: [dim]{spec_path}[/dim]")
+    console.print()
+    console.print("  ├─ [dim]formatting spec...[/dim]")
+
+    intended_spec = asyncio.run(_run_format_spec(spec_text, config))
+
+    spec_json = intended_spec.model_dump_json(indent=2)
+
+    if output:
+        out_path = Path(output).expanduser()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(spec_json)
+        console.print(f"  └─ [dim]saved to {out_path}[/dim]")
+    else:
+        console.print("  └─ [dim]done[/dim]")
+        console.print()
+        console.print(spec_json)
+
+    console.print()
+
+
+async def _run_format_spec(spec_text: str, config: ScanConfig) -> "ImplicitSpec":
+    """Run the spec formatter."""
+    from akashic.spec.formatter import format_spec
+    return await format_spec(
+        spec_text=spec_text,
+        api_key=config.llm_api_key,
+        model=config.llm_model,
+        base_url=config.llm_base_url,
+    )
 
 
 @app.command()
