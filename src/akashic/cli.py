@@ -72,6 +72,10 @@ def scan(
         False, "--cli-report",
         help="Print the spec report to the terminal",
     ),
+    cli_diff: bool = typer.Option(
+        False, "--cli-diff",
+        help="Print the diff report JSON to the terminal",
+    ),
     debug: bool = typer.Option(
         False, "--debug",
         help="Log all tool inputs and outputs to stderr for debugging",
@@ -83,7 +87,7 @@ def scan(
 ) -> None:
     """Scan a web app and document its product reality."""
     if resume:
-        _resume_synthesis(resume, port=port, no_report=no_report, cli_report=cli_report)
+        _resume_synthesis(resume, port=port, no_report=no_report, cli_report=cli_report, cli_diff=cli_diff)
         return
 
     if not url:
@@ -155,6 +159,9 @@ def scan(
         from akashic.report.renderer import render_cli_output
         render_cli_output(result, console)
 
+    if cli_diff and result.get("spec_diff") is not None:
+        console.print(result["spec_diff"].model_dump_json(indent=2))
+
     if not no_report:
         console.print()
         console.print(f"  Full report → [link=http://localhost:{port}/report]http://localhost:{port}/report[/link]")
@@ -167,7 +174,7 @@ def scan(
         serve_report(scan_dir, port)
 
 
-def _resume_synthesis(scan_dir_path: str, port: int, no_report: bool, cli_report: bool = False) -> None:
+def _resume_synthesis(scan_dir_path: str, port: int, no_report: bool, cli_report: bool = False, cli_diff: bool = False) -> None:
     """Re-run synthesis on a previously completed exploration."""
     from akashic.models import ScanMeta, SiteMap
     from akashic.config import ScanConfig
@@ -214,6 +221,9 @@ def _resume_synthesis(scan_dir_path: str, port: int, no_report: bool, cli_report
     if cli_report:
         from akashic.report.renderer import render_cli_output
         render_cli_output(result, console)
+
+    if cli_diff and result.get("spec_diff") is not None:
+        console.print(result["spec_diff"].model_dump_json(indent=2))
 
     if not no_report:
         console.print()
