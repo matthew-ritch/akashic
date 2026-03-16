@@ -500,14 +500,15 @@ class TestSynthesizeSpec:
 
         config = _make_config()
         screenshot_data = [
-            {"type": "base64", "media_type": "image/png", "data": "abc", "_path": str(screenshots_dir / "001_home.png")},
-            {"type": "base64", "media_type": "image/png", "data": "def", "_path": str(screenshots_dir / "002_about.png")},
+            {"type": "base64", "media_type": "image/png", "data": "fake", "_path": str(screenshots_dir / "001_home.png")},
+            {"type": "base64", "media_type": "image/png", "data": "fake", "_path": str(screenshots_dir / "002_about.png")},
         ]
 
         mock_llm = MagicMock()
         mock_llm.chat = AsyncMock(return_value=_make_llm_response(minimal_spec.model_dump_json()))
 
-        with patch("akashic.spec.synthesizer.create_llm_client", return_value=mock_llm):
+        with patch("akashic.spec.synthesizer.create_llm_client", return_value=mock_llm), \
+             patch("akashic.spec.synthesizer._downsize_for_synthesis", side_effect=lambda x, **kw: x):
             _, paths = await synthesize_spec(
                 config=config,
                 site_map=simple_site_map,
@@ -526,14 +527,15 @@ class TestSynthesizeSpec:
         config = _make_config()
 
         screenshot_data = [
-            {"type": "base64", "media_type": "image/png", "data": "x", "_path": f"/img{i}.png"}
+            {"type": "base64", "media_type": "image/png", "data": "fake", "_path": f"/img{i}.png"}
             for i in range(8)  # 8 screenshots provided
         ]
 
         mock_llm = MagicMock()
         mock_llm.chat = AsyncMock(return_value=_make_llm_response(minimal_spec.model_dump_json()))
 
-        with patch("akashic.spec.synthesizer.create_llm_client", return_value=mock_llm):
+        with patch("akashic.spec.synthesizer.create_llm_client", return_value=mock_llm), \
+             patch("akashic.spec.synthesizer._downsize_for_synthesis", side_effect=lambda x, **kw: x):
             _, paths = await synthesize_spec(
                 config=config,
                 site_map=simple_site_map,

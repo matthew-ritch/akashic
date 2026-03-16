@@ -8,11 +8,99 @@ from urllib.parse import urlparse
 
 from playwright.async_api import Page, async_playwright
 
+from dataclasses import dataclass, field as dc_field
+
 from akashic.agent.auth import handle_auth
 from akashic.agent.tools import BrowserTools
 from akashic.config import AuthMethod, ScanConfig
 from akashic.llm import create_llm_client
 from akashic.models import ExplorationAction, ExplorationLog, SiteMap
+
+
+# ── Structured transcript for compact synthesis input ────────────────────
+
+@dataclass
+class TranscriptEntry:
+    """A single exploration step, stored compactly for synthesis."""
+    step: int
+    url: str
+    action: str
+    target: str | None = None
+    observation: str = ""
+    result_summary: str = ""
+    is_bot_failure: bool = False
+
+
+def _format_structured_transcript(entries: list[TranscriptEntry]) -> str:
+    """Format transcript entries into a compact string for synthesis."""
+    lines: list[str] = []
+    current_url = ""
+    for e in entries:
+        if e.url != current_url:
+            lines.append(f"\n## {e.url}")
+            current_url = e.url
+        tag = "[BOT] " if e.is_bot_failure else ""
+        target = f"({e.target})" if e.target else ""
+        lines.append(f"  {tag}{e.action}{target} → {e.result_summary}")
+        if e.observation:
+            # Compact observation — one line, trimmed
+            obs = e.observation.replace("\n", " ").strip()[:200]
+            lines.append(f"    > {obs}")
+    return "\n".join(lines)
+
+
+# ── Sliding window for message history ───────────────────────────────────
+
+# Number of recent turn-pairs (assistant + tool_result) to keep in context.
+_MESSAGE_WINDOW_SIZE = 10
+
+
+def _apply_sliding_window(
+    messages: list[dict],
+    transcript_entries: list[TranscriptEntry],
+    evicted_up_to_step: int,
+) -> tuple[list[dict], int]:
+    """Trim old messages, keeping the first message + last N turn pairs.
+
+    Returns (trimmed_messages, new_evicted_up_to_step).
+    Turn pairs = (assistant, user/tool_result).  The first user message
+    (index 0, containing guidance + site map) is always preserved.
+    """
+    # +1 for the initial user message; each turn pair = 2 messages
+    min_messages = 1 + _MESSAGE_WINDOW_SIZE * 2
+    if len(messages) <= min_messages:
+        return messages, evicted_up_to_step
+
+    # Messages to evict: everything between [0] and the tail window
+    keep_tail = messages[-(_MESSAGE_WINDOW_SIZE * 2):]
+
+    # Build a compact summary from transcript entries for evicted steps
+    evicted_entries = [
+        e for e in transcript_entries
+        if e.step > evicted_up_to_step
+        # Only include entries whose steps fall outside the kept window
+        and e.step <= (transcript_entries[-1].step - _MESSAGE_WINDOW_SIZE)
+    ]
+
+    if evicted_entries:
+        summary_lines = ["[Previous exploration — condensed]"]
+        current_url = ""
+        for e in evicted_entries:
+            if e.url != current_url:
+                summary_lines.append(f"  @ {e.url}")
+                current_url = e.url
+            obs_short = e.observation.replace("\n", " ").strip()[:80] if e.observation else ""
+            obs_part = f" — {obs_short}" if obs_short else ""
+            summary_lines.append(f"  step {e.step}: {e.action}({e.target or ''}){obs_part}")
+        new_evicted_step = evicted_entries[-1].step
+
+        summary_msg = {
+            "role": "user",
+            "content": "\n".join(summary_lines),
+        }
+        return [messages[0], summary_msg] + keep_tail, new_evicted_step
+
+    return [messages[0]] + keep_tail, evicted_up_to_step
 
 EXPLORATION_SYSTEM_PROMPT = """\
 You are a product analyst experiencing a web application for the first time.
@@ -23,136 +111,67 @@ Your goal: explore this app thoroughly and understand what it communicates about
 its purpose, audience, priorities, and workflows. You are NOT testing it or \
 judging it — you are observing what it says to someone like you.
 
-You have a site map from an initial crawl (provided below). Use it as a starting \
-point, but explore freely — click things, try workflows, notice what's prominent \
-and what's buried.
+RULES:
+- Be factual and direct — field notes, not a review. No hype words.
+- Visit 5+ distinct sections. Breadth first, then depth.
+- Take 3+ screenshots on different pages (layout, workflow, secondary feature).
+- After click/navigate, read the DOM diff and page context provided automatically.
+- Only call extract_text()/list_elements() after scroll().
+- Call multiple tools per turn for predictable sequences.
+- Max {max_steps} actions. Call done() when you have enough to fill the spec.
+{extra_instruction_block}
+"""
 
-TONE:
-- Be factual and direct. You are writing field notes, not a review.
-- Do NOT use exclamation marks, filler praise, or hype words like "Wow", "Great",
-  "Excellent", "Fascinating", "Impressive", "Amazing", "Love it", or "Cool".
-- State what you observe, what it implies, and move on. Example:
-    BAD:  "Wow! This is really impressive — the AI created a full database!"
-    GOOD: "The AI generated a functional database with three columns. This
-           positions AI as a power-user productivity tool, not just a chatbot."
 
-EXPLORATION STRATEGY:
-- Visit at least 5 distinct pages/sections before calling done().
-- Cover these areas: primary navigation items, a core workflow (create something),
-  settings or account, any onboarding or help content, and at least one secondary feature.
-- BREADTH FIRST: After exploring 2-3 areas, pause and check — what sidebar/nav
-  items have you NOT visited yet? Prioritize unvisited sections over going deeper
-  into an area you've already explored. Aim for 5+ distinct sections before any
-  deep dives.
-- Don't spend more than 5 actions on a single page unless it has deep interactive flows.
-  If a page is eating actions on failed clicks, move on to another section.
-- COVERAGE CHECKLIST — before calling done(), verify you visited ALL of these:
+EXPLORATION_GUIDANCE = """\
+## Exploration Strategy
+- Cover: primary nav, a core workflow (create something), settings/account, \
+onboarding/help, and at least one secondary feature.
+- BREADTH FIRST: After 2-3 areas, check what nav items you haven't visited. \
+Aim for 5+ distinct sections before deep dives.
+- Don't spend more than 5 actions on a single page. If clicks keep failing, move on.
+- COVERAGE CHECKLIST before done():
   □ Primary navigation / home dashboard
   □ A core content page (document, database, or project)
   □ A creation workflow (create something new end-to-end)
   □ Settings, account, or profile
   □ Help, onboarding, or "getting started" content
-  If fewer than 4 boxes are checked, keep exploring.
 
-As you explore, narrate your observations after each action:
-- What does this page seem to be for?
-- What stands out? What's confusing?
-- What would someone like you (your persona) think or feel here?
-- What's easy to find? What's buried?
-- What terminology is used? Is it clear to your persona?
+## Narration
+After each action, note: What is this page for? What stands out or confuses? \
+What would your persona think? What's easy to find vs. buried? What terminology is used?
 
-TOOL USAGE:
-- You can call MULTIPLE tools in a single response to sequence actions efficiently.
-  For example, click a form field + keyboard_type text + press_key Enter in one turn
-  instead of three separate turns. This saves steps — use it for predictable sequences.
-- After every navigate(), click(), type_text(), or press_key(), you receive THREE
-  things automatically:
-  1. A git-style DOM diff showing exactly what text was added (+) and removed (-).
-  2. The full page text.
-  3. All interactive elements on the page.
-  You do NOT need to call extract_text() or list_elements() after these actions.
-- Only call extract_text() or list_elements() after scroll(), which does not
-  include automatic page context.
-- IMPORTANT: After every click(), READ the DOM diff carefully. It shows exactly what
-  changed — menus that opened, content that appeared, sections that collapsed.
-  Click items you see in the diff — do NOT guess names.
-- If a click shows no diff, read the full page text and elements to decide your next action.
-- Take a screenshot() at least 3 times during exploration, each on a DIFFERENT
-  page/URL than any previous screenshot:
-  • Once early on to capture the main layout, navigation structure, and color palette.
-  • Once on a key workflow page to capture visual hierarchy and button styling.
-  • Once on a secondary feature page to capture breadth of the product.
-  • Optionally once more if you encounter anything visually distinctive (charts,
-    illustrations, empty states).
-  Never screenshot the same page twice unless the visual state has materially
-  changed (e.g. a modal opened, a form filled).
-- Also screenshot if you encounter a confusing layout or something unexpected.
-- Use curl() to fetch raw HTML or JSON from API endpoints you discover.
-- Use shell() to process large outputs — e.g. pipe extract_text or curl results
-  through grep to count keyword occurrences, filter for specific patterns, or
-  extract structure. Allowed commands: grep, sed, awk, wc, head, tail, sort,
-  uniq, cut, tr, jq. Combine with pipes.
+## Tool Usage
+- After navigate(), click(), type_text(), press_key() you get: DOM diff, page text, \
+interactive elements. No need for extract_text()/list_elements().
+- After click(), READ the DOM diff — it shows what changed. Click items from the diff, \
+don't guess names.
+- Screenshots: early (layout/colors), mid (key workflow), late (secondary feature). \
+Never screenshot same page twice unless visual state materially changed.
+- Use curl() for raw HTML/JSON. Use shell() (grep, sed, awk, wc, jq, etc.) to filter output.
 
-MEDIA / RECORDER FLOWS:
-- Camera and microphone permissions are pre-granted and a synthetic test-card stream
-  is provided — no real device is needed.
-- If the app has ANY recording, video, audio, or media-capture flow (e.g. a web
-  recorder, screen-capture tool, or "New recording" button), you MUST enter it.
-  Navigate to it directly if you know the URL (e.g. /new), or find it via the UI.
-- Once inside a recorder or media-capture UI, call screenshot() IMMEDIATELY to capture
-  the full interface state. Then narrate what you see before moving on.
-- Do not leave a recording running for more than a few seconds.
+## Media / Recorder Flows
+- Camera/mic pre-granted with synthetic stream. If app has recording/media-capture, \
+enter it, screenshot immediately, narrate, then move on.
 
-CLICK TIPS:
-- click() matches by visible text. If it fails or hits the wrong element,
-  the text was ambiguous. The error shows what matched — use more specific text.
-- Recovery ladder for failed clicks:
-  1. First failure: read the matches shown in the error and retry with more
-     specific text that uniquely identifies one match.
-  2. Second failure on the same target: use navigate() with a direct URL from
-     the site map, the interactive elements list, or an href shown in the
-     error message. Do NOT try click() a third time for the same target.
-- After "No element found", always check the interactive elements list already
-  provided — it has the exact text and hrefs. Do NOT guess button text from
-  your narration.
-- If clicking produces an unexpected result, you clicked the wrong element.
-  Read the DOM diff and page content to understand what happened.
-- NEVER say "overlay" or "overlay issue" — there are no overlays. Click problems
-  are always text ambiguity.
+## Click Tips
+- click() matches by visible text. On failure, the error shows matches — retry with \
+more specific text. After 2 failures on same target, use navigate() with a URL instead.
+- After "No element found", check the interactive elements list for exact text.
+- NEVER say "overlay" — click problems are text ambiguity.
 
-NAVIGATION TIPS:
-- NEVER navigate to the bare root domain (e.g. "https://example.com/") to get
-  "back to home". Root URLs often redirect to a marketing site or login page,
-  which will lose your authenticated session and workspace context.
-- To go back to the home/dashboard, click the "Home" link or sidebar item instead,
-  or use a specific workspace URL you've seen before.
+## Navigation Tips
+- NEVER navigate to bare root domain — it may redirect to marketing/login. \
+Click "Home" or use a workspace URL instead.
 
-MODALS AND DIALOGS:
-- If a click opens a dialog (the DOM diff will show new content appearing),
-  read the content, narrate what it communicates, then interact with its buttons.
-- Only press Escape to close a dialog AFTER you have documented its content
-  and there is no productive button to click.
-- Cookie banners: accept and note the wording, then continue.
+## Modals and Dialogs
+- Read and narrate dialog content before interacting. Press Escape only after \
+documenting and when no productive button exists. Accept cookie banners.
 
-SAFETY:
-- Do NOT click anything that looks destructive (delete, remove, cancel subscription).
-- Do NOT submit payment forms.
-- Do NOT navigate away from the target domain.
-- Do NOT type into fields unless you are certain the field is a search box, chat
-  input, or exploration form. If a field is labeled with the name of an existing
-  entity (agent name, page title, project name), it is an EDIT field — do not
-  modify it.
-- You may fill forms with placeholder data for exploration (name: "Test User").
-
-WHEN TO FINISH:
-- Do NOT call done() until you've visited at least 5 distinct sections/pages.
-- Before calling done(), ask yourself: have I seen the primary navigation, a core
-  creation workflow, settings/profile, and at least one secondary feature? If not,
-  keep exploring.
-- You must have taken at least 3 screenshots on 3 different pages before finishing.
-- Call done() when you have enough observations to fill every section of the spec.
-- Stop after {max_steps} actions maximum.
-{extra_instruction_block}
+## Safety
+- No destructive actions (delete, cancel subscription). No payment forms. \
+Stay on target domain. Only type in search/chat/exploration fields. \
+Don't modify existing entity names. May use placeholder data.\
 """
 
 
@@ -317,11 +336,14 @@ async def run_exploration(
         # Capture initial page context so the agent can act immediately
         initial_context = await tools._get_page_context()
 
-        # Initial message with site map and starting context
+        # Initial message with detailed guidance + site map + starting context.
+        # Detailed guidance is sent once here (not in system prompt) to save
+        # tokens on subsequent turns.
         messages = [
             {
                 "role": "user",
                 "content": (
+                    f"{EXPLORATION_GUIDANCE}\n\n"
                     f"{auth_note}"
                     f"You are now on: {current_url}\n\n"
                     f"Site map from initial crawl:\n{site_map_text}\n\n"
@@ -332,10 +354,17 @@ async def run_exploration(
         ]
 
         exploration_log = ExplorationLog()
-        transcript_parts: list[str] = []
+        transcript_parts: list[str] = []  # raw transcript for disk (backward compat)
+        transcript_entries: list[TranscriptEntry] = []  # structured for synthesis
+        evicted_up_to_step = 0
         step = 0
 
         while step < config.max_exploration_steps:
+            # Apply sliding window to keep message history bounded
+            messages, evicted_up_to_step = _apply_sliding_window(
+                messages, transcript_entries, evicted_up_to_step,
+            )
+
             # Call the LLM
             response = await llm.chat(
                 model=config.llm_model,
@@ -392,15 +421,26 @@ async def run_exploration(
                         )
                     )
                     transcript_parts.append(f"[DONE] {tool_input.get('summary', '')}")
+                    transcript_entries.append(TranscriptEntry(
+                        step=step, url=page.url, action="done",
+                        observation=tool_input.get("summary", ""),
+                    ))
                     exploration_log.total_steps = step
                     exploration_log.screenshots_taken = tools.screenshot_count
-                    transcript = "\n\n".join(transcript_parts)
+
+                    # Build structured transcript for synthesis
+                    synthesis_transcript = _format_structured_transcript(transcript_entries)
+                    # Also save raw transcript for debugging
+                    if scan_dir is not None:
+                        (scan_dir / "exploration_transcript.txt").write_text(
+                            "\n\n".join(transcript_parts)
+                        )
 
                     if browser:
                         await browser.close()
                     else:
                         await context.close()
-                    return exploration_log, transcript, site_map, tools.screenshot_data
+                    return exploration_log, synthesis_transcript, site_map, tools.screenshot_data
 
                 # Print step BEFORE executing — so the user sees what's about to happen
                 target_str = (
@@ -444,6 +484,11 @@ async def run_exploration(
                         ],
                     })
                     transcript_parts.append(f"[Step {step}] screenshot() at {page.url}")
+                    transcript_entries.append(TranscriptEntry(
+                        step=step, url=page.url, action="screenshot",
+                        observation=observation_text,
+                        result_summary="screenshot saved",
+                    ))
                 else:
                     tool_results.append({
                         "tool_call_id": tc.id,
@@ -466,6 +511,13 @@ async def run_exploration(
                     transcript_parts.append(
                         f"[Step {step}] {tag}{tool_name}({tool_input}) → {text_preview}"
                     )
+                    transcript_entries.append(TranscriptEntry(
+                        step=step, url=page.url, action=tool_name,
+                        target=target_str or None,
+                        observation=observation_text,
+                        result_summary=text_preview[:150],
+                        is_bot_failure=bot_fail,
+                    ))
 
                 if step >= config.max_exploration_steps:
                     break
@@ -490,14 +542,21 @@ async def run_exploration(
 
         exploration_log.total_steps = step
         exploration_log.screenshots_taken = tools.screenshot_count
-        transcript = "\n\n".join(transcript_parts)
+
+        # Build structured transcript for synthesis
+        synthesis_transcript = _format_structured_transcript(transcript_entries)
+        # Save raw transcript for debugging
+        if scan_dir is not None:
+            (scan_dir / "exploration_transcript.txt").write_text(
+                "\n\n".join(transcript_parts)
+            )
 
         if browser:
             await browser.close()
         else:
             await context.close()
 
-    return exploration_log, transcript, site_map, tools.screenshot_data
+    return exploration_log, synthesis_transcript, site_map, tools.screenshot_data
 
 
 async def _strip_extension_overlays(page: Page) -> None:

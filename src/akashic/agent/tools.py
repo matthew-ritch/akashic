@@ -37,6 +37,7 @@ class BrowserTools:
         self._screenshot_count = 0
         self._debug = debug
         self._last_page_text: str = ""  # for DOM diffing
+        self._last_page_url: str = ""   # for context deduplication
         self._click_failures: dict[str, int] = {}  # text -> consecutive failure count
         self._screenshot_urls: list[str] = []  # URLs where screenshots were taken
         self._screenshot_data: list[dict] = []  # base64 screenshots for synthesis
@@ -346,10 +347,11 @@ class BrowserTools:
         text_after = await self._page.inner_text("body")
         diff = self._dom_diff(self._last_page_text, text_after)
         self._last_page_text = text_after
+        self._last_page_url = self._page.url
         result = f"Navigated to: {self._page.url}\nTitle: {await self._page.title()}"
         if diff:
             result += f"\n\n{diff}"
-        result += "\n\n" + await self._get_page_context()
+        result += "\n\n" + await self._get_page_context(include_full_text=True)
         return {"type": "text", "text": result}
 
     async def _dismiss_blocking_overlay(self) -> bool:
@@ -456,7 +458,8 @@ class BrowserTools:
             text_after = await self._page.inner_text("body")
             diff = self._dom_diff(self._last_page_text, text_after)
             self._last_page_text = text_after
-            context = await self._get_page_context()
+            self._last_page_url = self._page.url
+            context = await self._get_page_context(include_full_text=True)
             parts = [
                 f"Clicked: {text} (opened new tab)",
                 f"Now at: {self._page.url}\nTitle: {await self._page.title()}",
@@ -515,7 +518,9 @@ class BrowserTools:
                             diff = self._dom_diff(self._last_page_text, text_after)
                             self._last_page_text = text_after
                             self._click_failures.pop(text, None)
-                            context = await self._get_page_context()
+                            url_changed = self._page.url != self._last_page_url
+                            self._last_page_url = self._page.url
+                            context = await self._get_page_context(include_full_text=url_changed)
                             parts = [
                                 f"Clicked: {text} (after dismissing dialog)",
                                 f"Now at: {self._page.url}\nTitle: {await self._page.title()}",
@@ -530,7 +535,9 @@ class BrowserTools:
             return {"type": "text", "text": f"Click failed: {e}"}
 
         self._click_failures.pop(text, None)  # success — reset
-        context = await self._get_page_context()
+        url_changed = self._page.url != self._last_page_url
+        self._last_page_url = self._page.url
+        context = await self._get_page_context(include_full_text=url_changed)
         parts = [
             f"Clicked: {text}{note}",
             f"Now at: {self._page.url}\nTitle: {await self._page.title()}",
@@ -548,7 +555,9 @@ class BrowserTools:
         text_after = await self._page.inner_text("body")
         diff = self._dom_diff(text_before, text_after)
         self._last_page_text = text_after
-        context = await self._get_page_context()
+        url_changed = self._page.url != self._last_page_url
+        self._last_page_url = self._page.url
+        context = await self._get_page_context(include_full_text=url_changed)
         parts = [f"Clicked at ({x}, {y})\nNow at: {self._page.url}"]
         if diff:
             parts.append(diff)
@@ -576,10 +585,12 @@ class BrowserTools:
         text_after = await self._page.inner_text("body")
         diff = self._dom_diff(self._last_page_text, text_after)
         self._last_page_text = text_after
+        url_changed = self._page.url != self._last_page_url
+        self._last_page_url = self._page.url
         result = f"Typed into {field}. Now at: {self._page.url}"
         if diff:
             result += f"\n\n{diff}"
-        result += "\n\n" + await self._get_page_context()
+        result += "\n\n" + await self._get_page_context(include_full_text=url_changed)
         return {"type": "text", "text": result}
 
     async def _keyboard_type(self, inp: dict) -> dict:
@@ -596,10 +607,12 @@ class BrowserTools:
         text_after = await self._page.inner_text("body")
         diff = self._dom_diff(self._last_page_text, text_after)
         self._last_page_text = text_after
+        url_changed = self._page.url != self._last_page_url
+        self._last_page_url = self._page.url
         result = f"Typed via keyboard. Now at: {self._page.url}"
         if diff:
             result += f"\n\n{diff}"
-        result += "\n\n" + await self._get_page_context()
+        result += "\n\n" + await self._get_page_context(include_full_text=url_changed)
         return {"type": "text", "text": result}
 
     async def _extract_text(self, _inp: dict) -> dict:
@@ -650,13 +663,18 @@ class BrowserTools:
                 const text = el.innerText.trim().substring(0, 40);
                 results.push({type: 'editor', label: label.substring(0, 80), text});
             });
-            return results.slice(0, 60);
+            return results.slice(0, 30);
         }""")
 
         lines = []
         for el in elements:
             if el["type"] == "link":
                 href = el.get("href", "")
+                # Strip domain, keep path only to save tokens
+                if href:
+                    from urllib.parse import urlparse as _urlparse_href
+                    _ph = _urlparse_href(href)
+                    href = _ph.path + (f"?{_ph.query}" if _ph.query else "")
                 suffix = f" → {href}" if href else ""
                 lines.append(f"  [link] {el['text']}{suffix}")
             elif el["type"] == "button":
@@ -753,10 +771,12 @@ class BrowserTools:
         text_after = await self._page.inner_text("body")
         diff = self._dom_diff(self._last_page_text, text_after)
         self._last_page_text = text_after
+        url_changed = self._page.url != self._last_page_url
+        self._last_page_url = self._page.url
         result = f"Pressed {key}. Now at: {self._page.url}"
         if diff:
             result += f"\n\n{diff}"
-        result += "\n\n" + await self._get_page_context()
+        result += "\n\n" + await self._get_page_context(include_full_text=url_changed)
         return {"type": "text", "text": result}
 
     def _dom_diff(self, before: str, after: str, max_lines: int = 80) -> str:
@@ -777,20 +797,27 @@ class BrowserTools:
                 break
         return "DOM diff:\n" + "\n".join(output)
 
-    async def _get_page_context(self) -> str:
+    async def _get_page_context(self, include_full_text: bool = True) -> str:
         """Return combined page text + interactive elements as a single string.
 
         Appended automatically to navigate/click/press_key results so the
         agent can decide its next action without extra tool calls.
+
+        When include_full_text is False (same-page interactions where the DOM
+        diff already shows changes), the full page text is omitted to save tokens.
         """
         parts = []
 
-        # Page text (truncated)
+        # Page text (truncated) — skip when URL hasn't changed and text is same
         try:
             text = await self._page.inner_text("body")
-            if len(text) > 3000:
-                text = text[:3000] + "\n... [truncated]"
-            parts.append(f"── Page text ──\n{text}")
+            if not include_full_text and text == self._last_page_text:
+                parts.append("── Page text ──\n(unchanged)")
+            else:
+                self._last_page_text = text
+                if len(text) > 2000:
+                    text = text[:2000] + "\n... [truncated]"
+                parts.append(f"── Page text ──\n{text}")
         except Exception:
             parts.append("── Page text ──\n(unable to extract)")
 

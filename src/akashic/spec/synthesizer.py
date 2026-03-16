@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import logging
 import re
 from pathlib import Path
+
+from PIL import Image
 
 from akashic.config import ScanConfig
 from akashic.llm import create_llm_client
@@ -13,6 +17,26 @@ from akashic.models import ImplicitSpec, SiteMap
 from akashic.spec.schema import IMPLICIT_SPEC_SCHEMA
 
 logger = logging.getLogger("akashic.synthesis")
+
+_SYNTHESIS_MAX_DIM = 800
+
+
+def _downsize_for_synthesis(img_data: dict, max_dim: int = _SYNTHESIS_MAX_DIM) -> dict:
+    """Return a copy of img_data with the image resized for synthesis.
+
+    Exploration screenshots are captured at 1568px for the agent to see
+    detail, but synthesis only needs overall layout/color — 800px is plenty.
+    """
+    raw = base64.standard_b64decode(img_data["data"])
+    img = Image.open(io.BytesIO(raw))
+    w, h = img.size
+    if max(w, h) <= max_dim:
+        return img_data
+    scale = max_dim / max(w, h)
+    img = img.resize((int(w * scale), int(h * scale)), Image.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return {**img_data, "data": base64.standard_b64encode(buf.getvalue()).decode("ascii")}
 
 
 SYNTHESIS_SYSTEM_PROMPT = """\
@@ -231,8 +255,9 @@ matching the schema. Remember: report only what the UI actually communicates, no
     if screenshot_data:
         user_content: list[dict] = []
         # Include up to 5 screenshots as image blocks
-        for i, img_data in enumerate(screenshot_data[:5]):
-            path = img_data.get("_path", "")
+        for i, img_data_orig in enumerate(screenshot_data[:5]):
+            img_data = _downsize_for_synthesis(img_data_orig)
+            path = img_data_orig.get("_path", "")
             screenshot_paths.append(path)
             # Build image source without internal fields
             source = {k: v for k, v in img_data.items() if not k.startswith("_")}

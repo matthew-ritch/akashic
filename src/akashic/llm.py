@@ -75,11 +75,17 @@ class _AnthropicProvider:
         kwargs: dict[str, Any] = dict(
             model=model,
             max_tokens=max_tokens,
-            system=system,
+            # Send system as content blocks with cache_control so the
+            # Anthropic API caches the system prompt across turns.
+            system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
             messages=messages,
         )
         if tools:
-            kwargs["tools"] = _anthropic_tool_defs(tools)
+            tool_defs = _anthropic_tool_defs(tools)
+            # Mark the last tool definition for caching so the full
+            # tool list is cached as a single prefix.
+            tool_defs[-1] = {**tool_defs[-1], "cache_control": {"type": "ephemeral"}}
+            kwargs["tools"] = tool_defs
 
         response = await self._client.messages.create(**kwargs)
 

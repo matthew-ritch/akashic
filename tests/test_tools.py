@@ -562,7 +562,7 @@ class TestListElements:
             {"type": "link", "text": "Home", "href": "https://example.com/"},
         ])
         result = await tools._list_elements({})
-        assert "[link] Home → https://example.com/" in result["text"]
+        assert "[link] Home → /" in result["text"]
 
     @pytest.mark.asyncio
     async def test_button_formatted(self, tmp_path):
