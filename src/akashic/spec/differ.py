@@ -1,4 +1,4 @@
-"""Diff two specs (intended vs implicit) field-by-field, same shape as the specs."""
+"""Diff two specs (intended vs implicit) — holistic LLM analysis with full context."""
 
 from __future__ import annotations
 
@@ -13,38 +13,59 @@ from akashic.models import FieldDiff, ImplicitSpec, SectionDiff, SpecDiff
 
 logger = logging.getLogger("akashic.differ")
 
-_DRIFT_ANALYSIS_PROMPT = """\
-You are a product-alignment auditor. You've been given a set of fields where \
-the intended spec and the implicit spec (what the product actually communicates) \
-both have values but they differ. Your job is to assess each difference.
+_HOLISTIC_DIFF_PROMPT = """\
+You are a product-alignment auditor. You are comparing an INTENDED spec (what \
+the team planned) against an IMPLICIT spec (what the product actually \
+communicates to users who visit it).
 
-For each field, return a JSON object with:
-- **key**: The field key exactly as provided (e.g. "product_identity.jtbd")
-- **status**: One of:
-  - "aligned" — same meaning, just different wording. The product communicates \
-what was intended despite surface-level text differences.
-  - "minor_drift" — small difference that may or may not matter. The core intent \
-is preserved but there's a nuance gap.
-  - "major_drift" — meaningful misalignment. The product communicates something \
-substantively different from what was intended.
-- **note**: 1-2 sentences explaining the difference. Be specific about what \
-changed and why it matters (or doesn't). Reference actual content from both sides.
+You have BOTH complete specs as context. A structural pre-pass has flagged \
+fields that need your assessment. For each field you'll see:
+- The field key (e.g., "product_identity.jtbd")
+- The pre-pass status (drift, missing_intended, missing_implicit)
+- The intended and implicit values for that specific field
 
-Return a JSON array of objects. Example:
+YOUR JOB: assess each field using the FULL CONTEXT of both specs — not just \
+the isolated field values. This is critical:
+- A field marked "missing_implicit" in one section may be covered in a \
+different section of the implicit spec. If so, mark it "aligned" with a note.
+- A field marked "missing_intended" may be implied by another part of the \
+intended spec. If so, mark it "aligned" or "minor_drift."
+- A "drift" field may actually be aligned once you see the bigger picture.
+
+For each field, return a JSON object:
+- **key**: exactly as provided
+- **status**: one of:
+  - "aligned" — same meaning, covered adequately (possibly in a different section)
+  - "minor_drift" — core intent preserved but a genuine nuance gap exists
+  - "major_drift" — genuine contradiction: the product actively communicates \
+something that conflicts with the intended spec
+  - "missing_intended" — implicit spec surfaces something genuinely not in \
+the intended spec anywhere (new information)
+  - "missing_implicit" — intended spec expects something the product truly \
+fails to communicate anywhere
+- **note**: 1-2 sentences explaining your assessment. Reference actual content.
+
+Return a JSON array. Example:
 ```
 [
-  {{"key": "product_identity.jtbd", "status": "minor_drift", "note": "Intended focuses on 'minimizing time' while implicit emphasizes 'maximizing accuracy' — same domain but different optimization target."}},
-  {{"key": "target_user.tech_level", "status": "aligned", "note": "Both describe a technical user; 'Technical' vs 'Expert developer' is a wording difference, not a real gap."}}
+  {{"key": "product_identity.jtbd", "status": "aligned", "note": "Both describe minimizing analytics complexity; intended says 'without compromising privacy,' implicit says 'while maximizing privacy compliance' — same idea, different framing."}},
+  {{"key": "target_user.work_context", "status": "minor_drift", "note": "Intended describes audience by org type (indie devs, small teams) while implicit describes by need (privacy-compliant analytics). Same people, but product doesn't surface the org-type framing."}}
 ]
 ```
 
-Rules:
-- Be precise. "Minor drift" is not a hedge — it means the core is right but a detail diverges.
-- "Major drift" means the product is communicating something the spec didn't intend, or failing \
-to communicate something it did intend. This is the signal that matters.
-- For list fields (anti_goals, feature_stack, etc.), assess whether the SETS meaningfully overlap \
-or diverge, not whether the exact wording matches.
-- Respond with ONLY the raw JSON array. No markdown, no commentary.\
+Calibration rules:
+- **Angle ≠ conflict.** Different framings of the same truth (e.g., privacy as \
+ethics vs. privacy as product constraint) = "aligned" or at most "minor_drift."
+- **More coverage ≠ drift.** The implicit spec seeing more pages, features, or \
+journeys than the intended anticipated is not misalignment — the intended was \
+simply incomplete. Only flag drift where implicit CONTRADICTS intended.
+- **Cross-reference sections.** Before confirming "missing," check whether the \
+content appears ANYWHERE in the other spec under a different section or field.
+- **Reserve major_drift for genuine contradiction.** The product says X when the \
+spec says NOT-X, or the spec's PRIMARY claim is absent from the entire product.
+- **For list fields** (anti_goals, feature_stack, journeys, etc.), assess whether \
+the lists are in TENSION, not just whether they cover different ground.
+- Respond with ONLY the raw JSON array. No markdown fences, no commentary.\
 """
 
 
@@ -115,31 +136,35 @@ def _diff_section(intended: BaseModel, implicit: BaseModel) -> SectionDiff:
         else:
             fields[name] = _diff_field(i_val, m_val)
 
-    flags_diff = _diff_field(
-        getattr(intended, "flags", []),
-        getattr(implicit, "flags", []),
+    # Flags are observational warnings each agent raises about its own
+    # confidence — not spec content.  Include both sides but skip diffing.
+    flags_diff = FieldDiff(
+        intended=getattr(intended, "flags", []),
+        implicit=getattr(implicit, "flags", []),
+        status="skipped",
+        note="Flags are per-agent observations, not spec content",
     )
 
     return SectionDiff(fields=fields, flags=flags_diff)
 
 
 def diff_specs(intended: ImplicitSpec, implicit: ImplicitSpec) -> SpecDiff:
-    """Produce a structured diff between intended and implicit specs.
+    """Produce a structural diff between intended and implicit specs.
 
     The output mirrors the ImplicitSpec shape: each section contains a
     FieldDiff for every leaf field, with a status indicating alignment.
 
-    Statuses:
-        aligned          — both present and equal (structural)
-        drift            — both present but different (pre-LLM analysis)
+    Statuses after structural pre-pass:
+        aligned          — both present and identical
+        drift            — both present but different (needs LLM analysis)
         missing_intended — implicit has it, intended spec doesn't mention it
         missing_implicit — intended spec expects it, implicit doesn't show it
         both_empty       — neither spec addresses this field
+        skipped          — non-deterministic field, not meaningful to diff
 
-    After LLM analysis, "drift" fields are refined to:
-        aligned      — same meaning, different wording
-        minor_drift  — small nuance gap, core intent preserved
-        major_drift  — meaningful misalignment
+    After holistic LLM analysis, non-trivial fields are refined with
+    cross-section context to: aligned, minor_drift, major_drift,
+    missing_intended, or missing_implicit.
     """
     return SpecDiff(
         product_identity=_diff_section(intended.product_identity, implicit.product_identity),
@@ -151,64 +176,85 @@ def diff_specs(intended: ImplicitSpec, implicit: ImplicitSpec) -> SpecDiff:
     )
 
 
-def _collect_drift_fields(diff: SpecDiff) -> list[tuple[str, FieldDiff]]:
-    """Collect all fields with status 'drift' as (dotted_key, field_diff) pairs."""
-    drift_fields: list[tuple[str, FieldDiff]] = []
+_TRIVIAL_STATUSES = {"aligned", "both_empty", "skipped", ""}
+
+
+def _collect_nontrivial_fields(diff: SpecDiff) -> list[tuple[str, FieldDiff]]:
+    """Collect all fields that need LLM assessment (non-trivial status)."""
+    fields: list[tuple[str, FieldDiff]] = []
     for section_name in ("product_identity", "target_user", "value_hierarchy",
                          "workflows", "onboarding", "emotional_register"):
         section: SectionDiff = getattr(diff, section_name)
         for field_name, fd in section.fields.items():
-            if fd.status == "drift":
-                drift_fields.append((f"{section_name}.{field_name}", fd))
-        if section.flags.status == "drift":
-            drift_fields.append((f"{section_name}.flags", section.flags))
-    return drift_fields
+            if fd.status not in _TRIVIAL_STATUSES:
+                fields.append((f"{section_name}.{field_name}", fd))
+        if section.flags.status not in _TRIVIAL_STATUSES:
+            fields.append((f"{section_name}.flags", section.flags))
+    return fields
 
 
-def _format_drift_value(value: str | int | list | dict | None) -> str:
+def _format_value(value: str | int | list | dict | None) -> str:
     """Format a field value for the LLM prompt."""
     if isinstance(value, (list, dict)):
         return json.dumps(value, indent=2)
     return str(value) if value is not None else ""
 
 
-async def analyze_drift(
+async def analyze_diff(
     diff: SpecDiff,
+    intended: ImplicitSpec,
+    implicit: ImplicitSpec,
     api_key: str,
     model: str,
     base_url: str | None = None,
 ) -> SpecDiff:
-    """Use an LLM to semantically analyze all 'drift' fields in a SpecDiff.
+    """Holistic LLM analysis of a spec diff with full context of both specs.
 
-    Refines each 'drift' status to 'aligned', 'minor_drift', or 'major_drift'
-    and adds an explanatory note. Mutates the diff in place and returns it.
+    Sends both complete specs plus all non-trivial fields to the LLM in one
+    call. The LLM cross-references sections to avoid false positives (e.g.,
+    content that appears in a different section is not flagged as missing).
+
+    Mutates the diff in place and returns it.
     """
-    drift_fields = _collect_drift_fields(diff)
-    if not drift_fields:
+    nontrivial = _collect_nontrivial_fields(diff)
+    if not nontrivial:
         return diff
 
     llm = create_llm_client(api_key=api_key, model=model, base_url=base_url)
 
-    # Build one prompt with all drift fields
-    lines = []
-    for key, fd in drift_fields:
-        lines.append(f"### {key}")
-        lines.append(f"**Intended:** {_format_drift_value(fd.intended)}")
-        lines.append(f"**Implicit:** {_format_drift_value(fd.implicit)}")
-        lines.append("")
+    # Build the user prompt with both full specs + flagged fields
+    intended_json = intended.model_dump_json(indent=2)
+    implicit_json = implicit.model_dump_json(indent=2)
+
+    field_lines = []
+    for key, fd in nontrivial:
+        field_lines.append(f"### {key}")
+        field_lines.append(f"**Pre-pass status:** {fd.status}")
+        field_lines.append(f"**Intended:** {_format_value(fd.intended)}")
+        field_lines.append(f"**Implicit:** {_format_value(fd.implicit)}")
+        field_lines.append("")
 
     user_text = f"""\
-The following fields differ between the intended spec and the implicit spec \
-(what the product actually communicates). Assess each one.
+## Full Intended Spec
+{intended_json}
 
-{chr(10).join(lines)}
+## Full Implicit Spec
+{implicit_json}
+
+## Fields Requiring Assessment
+
+The structural pre-pass flagged these fields. Assess each one using the \
+full context of both specs above. Cross-reference across sections before \
+confirming any "missing" or "drift" status.
+
+{chr(10).join(field_lines)}
 
 Return a JSON array with one entry per field."""
 
     response = await llm.chat(
         model=model,
         max_tokens=4096,
-        system=_DRIFT_ANALYSIS_PROMPT,
+        system=_HOLISTIC_DIFF_PROMPT,
         messages=[{"role": "user", "content": user_text}],
     )
 
@@ -218,12 +264,12 @@ Return a JSON array with one entry per field."""
             raw_text = block.text.strip()
             break
 
-    logger.debug("Drift analysis raw response (%d chars):\n%s", len(raw_text), raw_text[:2000])
+    logger.debug("Holistic diff response (%d chars):\n%s", len(raw_text), raw_text[:2000])
 
     # Parse the JSON array
     analyses = _extract_json_array(raw_text)
     if analyses is None:
-        logger.warning("Could not parse drift analysis response, leaving statuses as 'drift'")
+        logger.warning("Could not parse diff analysis response, leaving pre-pass statuses")
         return diff
 
     # Build a lookup from key → analysis
@@ -233,15 +279,39 @@ Return a JSON array with one entry per field."""
             analysis_map[entry["key"]] = entry
 
     # Apply results back to the diff
-    valid_statuses = {"aligned", "minor_drift", "major_drift"}
-    for key, fd in drift_fields:
+    valid_statuses = {"aligned", "minor_drift", "major_drift",
+                      "missing_intended", "missing_implicit"}
+    for key, fd in nontrivial:
         if key in analysis_map:
             a = analysis_map[key]
-            status = a.get("status", "drift")
+            status = a.get("status", fd.status)
             if status in valid_statuses:
                 fd.status = status
             fd.note = a.get("note", "")
 
+    return diff
+
+
+# Keep old name as alias for backwards compatibility in tests/callers
+async def analyze_drift(
+    diff: SpecDiff,
+    api_key: str,
+    model: str,
+    base_url: str | None = None,
+    *,
+    intended: ImplicitSpec | None = None,
+    implicit: ImplicitSpec | None = None,
+) -> SpecDiff:
+    """Backwards-compatible wrapper. Prefers analyze_diff when specs provided."""
+    if intended is not None and implicit is not None:
+        return await analyze_diff(diff, intended, implicit, api_key, model, base_url)
+    # Fallback: no full specs, just do field-level (legacy behavior)
+    from akashic.spec.differ import _collect_nontrivial_fields
+    nontrivial = _collect_nontrivial_fields(diff)
+    if not nontrivial:
+        return diff
+    # Can't do holistic without specs, leave as-is
+    logger.warning("analyze_drift called without full specs — skipping LLM analysis")
     return diff
 
 

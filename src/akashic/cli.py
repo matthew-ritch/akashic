@@ -377,12 +377,14 @@ async def _run_scan(
     # Diff intended vs implicit if both exist
     spec_diff = None
     if intended_spec is not None:
-        from akashic.spec.differ import diff_specs, analyze_drift
+        from akashic.spec.differ import diff_specs, analyze_diff
         console.print("  ├─ [dim]diff: structural comparison[/dim]")
         spec_diff = diff_specs(intended=intended_spec, implicit=implicit_spec)
-        console.print("  ├─ [dim]diff: analyzing drift fields[/dim]")
-        spec_diff = await analyze_drift(
+        console.print("  ├─ [dim]diff: holistic analysis[/dim]")
+        spec_diff = await analyze_diff(
             diff=spec_diff,
+            intended=intended_spec,
+            implicit=implicit_spec,
             api_key=config.llm_api_key,
             model=config.llm_model,
             base_url=config.llm_base_url,
@@ -546,13 +548,15 @@ def diff_cmd(
 
 
 async def _run_diff(intended: "ImplicitSpec", implicit: "ImplicitSpec", config: ScanConfig) -> "SpecDiff":
-    """Run structural diff + LLM drift analysis."""
-    from akashic.spec.differ import diff_specs, analyze_drift
+    """Run structural diff + holistic LLM analysis."""
+    from akashic.spec.differ import diff_specs, analyze_diff
     console.print("  ├─ [dim]structural diff[/dim]")
     spec_diff = diff_specs(intended=intended, implicit=implicit)
-    console.print("  ├─ [dim]analyzing drift fields[/dim]")
-    spec_diff = await analyze_drift(
+    console.print("  ├─ [dim]holistic analysis[/dim]")
+    spec_diff = await analyze_diff(
         diff=spec_diff,
+        intended=intended,
+        implicit=implicit,
         api_key=config.llm_api_key,
         model=config.llm_model,
         base_url=config.llm_base_url,

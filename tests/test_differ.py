@@ -1,4 +1,4 @@
-"""Tests for akashic.spec.differ — structural diff and LLM drift analysis."""
+"""Tests for akashic.spec.differ — structural diff and holistic LLM analysis."""
 
 from __future__ import annotations
 
@@ -25,12 +25,12 @@ from akashic.models import (
 )
 from akashic.spec.differ import (
     _SKIP_DIFF_FIELDS,
-    _collect_drift_fields,
+    _collect_nontrivial_fields,
     _diff_field,
     _diff_section,
     _extract_json_array,
     _is_empty,
-    analyze_drift,
+    analyze_diff,
     diff_specs,
 )
 
@@ -159,13 +159,15 @@ class TestDiffSection:
         b = ProductIdentity(flags=["⚠ missing logo"])
         sd = _diff_section(a, b)
         assert "flags" not in sd.fields
-        assert sd.flags.status == "drift"
+        assert sd.flags.status == "skipped"
+        assert sd.flags.intended == ["⚠ unclear brand"]
+        assert sd.flags.implicit == ["⚠ missing logo"]
 
     def test_empty_flags_both(self):
         a = ProductIdentity()
         b = ProductIdentity()
         sd = _diff_section(a, b)
-        assert sd.flags.status == "both_empty"
+        assert sd.flags.status == "skipped"
 
     def test_skipped_fields_not_diffed(self):
         a = TargetUser(terms_recognized=["API", "SDK"], terms_present=["endpoint"])
@@ -321,10 +323,10 @@ class TestExtractJsonArray:
         assert result[1]["status"] == "major_drift"
 
 
-# ── _collect_drift_fields ────────────────────────────────────────────────
+# ── _collect_nontrivial_fields ──────────────────────────────────────────
 
 
-class TestCollectDriftFields:
+class TestCollectNontrivialFields:
     def test_collects_drift_fields(self):
         diff = SpecDiff(
             product_identity=SectionDiff(
@@ -334,9 +336,23 @@ class TestCollectDriftFields:
                 },
             ),
         )
-        drift = _collect_drift_fields(diff)
-        assert len(drift) == 1
-        assert drift[0][0] == "product_identity.jtbd"
+        nontrivial = _collect_nontrivial_fields(diff)
+        assert len(nontrivial) == 1
+        assert nontrivial[0][0] == "product_identity.jtbd"
+
+    def test_collects_missing_fields(self):
+        diff = SpecDiff(
+            product_identity=SectionDiff(
+                fields={
+                    "jtbd": FieldDiff(intended="a", implicit="", status="missing_implicit"),
+                    "description": FieldDiff(intended="", implicit="b", status="missing_intended"),
+                },
+            ),
+        )
+        nontrivial = _collect_nontrivial_fields(diff)
+        keys = [k for k, _ in nontrivial]
+        assert "product_identity.jtbd" in keys
+        assert "product_identity.description" in keys
 
     def test_collects_from_multiple_sections(self):
         diff = SpecDiff(
@@ -347,29 +363,48 @@ class TestCollectDriftFields:
                 fields={"role": FieldDiff(intended="Dev", implicit="PM", status="drift")},
             ),
         )
-        drift = _collect_drift_fields(diff)
-        keys = [k for k, _ in drift]
+        nontrivial = _collect_nontrivial_fields(diff)
+        keys = [k for k, _ in nontrivial]
         assert "product_identity.jtbd" in keys
         assert "target_user.role" in keys
 
-    def test_collects_drift_flags(self):
+    def test_skips_flags(self):
+        """Flags are always skipped, even if they differ."""
         diff = SpecDiff(
             product_identity=SectionDiff(
                 fields={},
-                flags=FieldDiff(intended=["⚠ a"], implicit=["⚠ b"], status="drift"),
+                flags=FieldDiff(intended=["⚠ a"], implicit=["⚠ b"], status="skipped"),
             ),
         )
-        drift = _collect_drift_fields(diff)
-        assert len(drift) == 1
-        assert drift[0][0] == "product_identity.flags"
+        nontrivial = _collect_nontrivial_fields(diff)
+        assert len(nontrivial) == 0
 
-    def test_empty_when_no_drift(self, minimal_spec):
+    def test_skips_trivial_statuses(self):
+        diff = SpecDiff(
+            product_identity=SectionDiff(
+                fields={
+                    "jtbd": FieldDiff(intended="a", implicit="a", status="aligned"),
+                    "description": FieldDiff(intended="", implicit="", status="both_empty"),
+                },
+            ),
+            target_user=SectionDiff(
+                fields={
+                    "terms_recognized": FieldDiff(
+                        intended=["x"], implicit=["y"], status="skipped",
+                    ),
+                },
+            ),
+        )
+        nontrivial = _collect_nontrivial_fields(diff)
+        assert len(nontrivial) == 0
+
+    def test_empty_when_all_aligned(self, minimal_spec):
         diff = diff_specs(intended=minimal_spec, implicit=minimal_spec)
-        drift = _collect_drift_fields(diff)
-        assert len(drift) == 0
+        nontrivial = _collect_nontrivial_fields(diff)
+        assert len(nontrivial) == 0
 
 
-# ── analyze_drift ────────────────────────────────────────────────────────
+# ── analyze_diff ────────────────────────────────────────────────────────
 
 
 def _make_llm_response(text: str) -> MagicMock:
@@ -381,20 +416,16 @@ def _make_llm_response(text: str) -> MagicMock:
     return response
 
 
-class TestAnalyzeDrift:
+class TestAnalyzeDiff:
     @pytest.mark.asyncio
     async def test_refines_drift_to_major(self):
-        diff = SpecDiff(
-            product_identity=SectionDiff(
-                fields={
-                    "jtbd": FieldDiff(
-                        intended="Minimize search time",
-                        implicit="Maximize team collaboration",
-                        status="drift",
-                    ),
-                },
-            ),
+        intended = ImplicitSpec(
+            product_identity=ProductIdentity(jtbd="Minimize search time"),
         )
+        implicit = ImplicitSpec(
+            product_identity=ProductIdentity(jtbd="Maximize team collaboration"),
+        )
+        diff = diff_specs(intended=intended, implicit=implicit)
 
         llm_response = json.dumps([{
             "key": "product_identity.jtbd",
@@ -406,24 +437,22 @@ class TestAnalyzeDrift:
         mock_llm.chat = AsyncMock(return_value=_make_llm_response(llm_response))
 
         with patch("akashic.spec.differ.create_llm_client", return_value=mock_llm):
-            result = await analyze_drift(diff, api_key="k", model="m")
+            result = await analyze_diff(
+                diff, intended, implicit, api_key="k", model="m",
+            )
 
         assert result.product_identity.fields["jtbd"].status == "major_drift"
         assert "different" in result.product_identity.fields["jtbd"].note.lower()
 
     @pytest.mark.asyncio
     async def test_refines_drift_to_aligned(self):
-        diff = SpecDiff(
-            product_identity=SectionDiff(
-                fields={
-                    "description": FieldDiff(
-                        intended="A doc search tool",
-                        implicit="A documentation search tool",
-                        status="drift",
-                    ),
-                },
-            ),
+        intended = ImplicitSpec(
+            product_identity=ProductIdentity(description="A doc search tool"),
         )
+        implicit = ImplicitSpec(
+            product_identity=ProductIdentity(description="A documentation search tool"),
+        )
+        diff = diff_specs(intended=intended, implicit=implicit)
 
         llm_response = json.dumps([{
             "key": "product_identity.description",
@@ -435,50 +464,56 @@ class TestAnalyzeDrift:
         mock_llm.chat = AsyncMock(return_value=_make_llm_response(llm_response))
 
         with patch("akashic.spec.differ.create_llm_client", return_value=mock_llm):
-            result = await analyze_drift(diff, api_key="k", model="m")
+            result = await analyze_diff(
+                diff, intended, implicit, api_key="k", model="m",
+            )
 
         assert result.product_identity.fields["description"].status == "aligned"
 
     @pytest.mark.asyncio
-    async def test_no_drift_fields_skips_llm(self, minimal_spec):
+    async def test_no_nontrivial_fields_skips_llm(self, minimal_spec):
         diff = diff_specs(intended=minimal_spec, implicit=minimal_spec)
 
         mock_llm = MagicMock()
         mock_llm.chat = AsyncMock()
 
         with patch("akashic.spec.differ.create_llm_client", return_value=mock_llm):
-            result = await analyze_drift(diff, api_key="k", model="m")
+            result = await analyze_diff(
+                diff, minimal_spec, minimal_spec, api_key="k", model="m",
+            )
 
         mock_llm.chat.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_invalid_llm_response_keeps_drift(self):
-        diff = SpecDiff(
-            product_identity=SectionDiff(
-                fields={
-                    "jtbd": FieldDiff(intended="a", implicit="b", status="drift"),
-                },
-            ),
+    async def test_invalid_llm_response_keeps_prepass(self):
+        intended = ImplicitSpec(
+            product_identity=ProductIdentity(jtbd="a"),
         )
+        implicit = ImplicitSpec(
+            product_identity=ProductIdentity(jtbd="b"),
+        )
+        diff = diff_specs(intended=intended, implicit=implicit)
 
         mock_llm = MagicMock()
         mock_llm.chat = AsyncMock(return_value=_make_llm_response("not json at all"))
 
         with patch("akashic.spec.differ.create_llm_client", return_value=mock_llm):
-            result = await analyze_drift(diff, api_key="k", model="m")
+            result = await analyze_diff(
+                diff, intended, implicit, api_key="k", model="m",
+            )
 
         # Status stays as "drift" when LLM response is unparseable
         assert result.product_identity.fields["jtbd"].status == "drift"
 
     @pytest.mark.asyncio
     async def test_invalid_status_ignored(self):
-        diff = SpecDiff(
-            product_identity=SectionDiff(
-                fields={
-                    "jtbd": FieldDiff(intended="a", implicit="b", status="drift"),
-                },
-            ),
+        intended = ImplicitSpec(
+            product_identity=ProductIdentity(jtbd="a"),
         )
+        implicit = ImplicitSpec(
+            product_identity=ProductIdentity(jtbd="b"),
+        )
+        diff = diff_specs(intended=intended, implicit=implicit)
 
         llm_response = json.dumps([{
             "key": "product_identity.jtbd",
@@ -490,7 +525,9 @@ class TestAnalyzeDrift:
         mock_llm.chat = AsyncMock(return_value=_make_llm_response(llm_response))
 
         with patch("akashic.spec.differ.create_llm_client", return_value=mock_llm):
-            result = await analyze_drift(diff, api_key="k", model="m")
+            result = await analyze_diff(
+                diff, intended, implicit, api_key="k", model="m",
+            )
 
         # Invalid status keeps original "drift"
         assert result.product_identity.fields["jtbd"].status == "drift"
@@ -498,20 +535,16 @@ class TestAnalyzeDrift:
         assert result.product_identity.fields["jtbd"].note == "Some note."
 
     @pytest.mark.asyncio
-    async def test_multiple_drift_fields_batched(self):
-        diff = SpecDiff(
-            product_identity=SectionDiff(
-                fields={
-                    "jtbd": FieldDiff(intended="a", implicit="b", status="drift"),
-                    "description": FieldDiff(intended="c", implicit="d", status="drift"),
-                },
-            ),
-            target_user=SectionDiff(
-                fields={
-                    "role": FieldDiff(intended="Dev", implicit="PM", status="drift"),
-                },
-            ),
+    async def test_multiple_fields_batched(self):
+        intended = ImplicitSpec(
+            product_identity=ProductIdentity(jtbd="a", description="c"),
+            target_user=TargetUser(role="Dev"),
         )
+        implicit = ImplicitSpec(
+            product_identity=ProductIdentity(jtbd="b", description="d"),
+            target_user=TargetUser(role="PM"),
+        )
+        diff = diff_specs(intended=intended, implicit=implicit)
 
         llm_response = json.dumps([
             {"key": "product_identity.jtbd", "status": "major_drift", "note": "Different."},
@@ -523,10 +556,72 @@ class TestAnalyzeDrift:
         mock_llm.chat = AsyncMock(return_value=_make_llm_response(llm_response))
 
         with patch("akashic.spec.differ.create_llm_client", return_value=mock_llm):
-            result = await analyze_drift(diff, api_key="k", model="m")
+            result = await analyze_diff(
+                diff, intended, implicit, api_key="k", model="m",
+            )
 
-        # Single LLM call for all drift fields
+        # Single LLM call for all nontrivial fields
         assert mock_llm.chat.call_count == 1
         assert result.product_identity.fields["jtbd"].status == "major_drift"
         assert result.product_identity.fields["description"].status == "aligned"
         assert result.target_user.fields["role"].status == "minor_drift"
+
+    @pytest.mark.asyncio
+    async def test_prompt_includes_full_specs(self):
+        intended = ImplicitSpec(
+            product_identity=ProductIdentity(jtbd="search", description="A tool"),
+        )
+        implicit = ImplicitSpec(
+            product_identity=ProductIdentity(jtbd="browse", description="A tool"),
+        )
+        diff = diff_specs(intended=intended, implicit=implicit)
+
+        llm_response = json.dumps([
+            {"key": "product_identity.jtbd", "status": "major_drift", "note": "Different."},
+        ])
+
+        mock_llm = MagicMock()
+        mock_llm.chat = AsyncMock(return_value=_make_llm_response(llm_response))
+
+        with patch("akashic.spec.differ.create_llm_client", return_value=mock_llm):
+            await analyze_diff(diff, intended, implicit, api_key="k", model="m")
+
+        # Verify both full specs are in the prompt
+        call_args = mock_llm.chat.call_args
+        user_msg = call_args.kwargs["messages"][0]["content"]
+        assert "Full Intended Spec" in user_msg
+        assert "Full Implicit Spec" in user_msg
+        assert '"jtbd": "search"' in user_msg
+        assert '"jtbd": "browse"' in user_msg
+
+    @pytest.mark.asyncio
+    async def test_missing_field_can_be_reclassified(self):
+        """LLM can reclassify missing_implicit to aligned if content is elsewhere."""
+        intended = ImplicitSpec(
+            product_identity=ProductIdentity(description="Privacy-first analytics"),
+            target_user=TargetUser(role="Developer"),
+        )
+        implicit = ImplicitSpec(
+            product_identity=ProductIdentity(description="Privacy-first analytics"),
+            target_user=TargetUser(role=""),  # missing here...
+            # ...but maybe mentioned in another section
+        )
+        diff = diff_specs(intended=intended, implicit=implicit)
+        assert diff.target_user.fields["role"].status == "missing_implicit"
+
+        # LLM says it's actually covered in another section
+        llm_response = json.dumps([
+            {"key": "target_user.role", "status": "aligned",
+             "note": "Role 'Developer' is addressed in product_identity description context."},
+        ])
+
+        mock_llm = MagicMock()
+        mock_llm.chat = AsyncMock(return_value=_make_llm_response(llm_response))
+
+        with patch("akashic.spec.differ.create_llm_client", return_value=mock_llm):
+            result = await analyze_diff(
+                diff, intended, implicit, api_key="k", model="m",
+            )
+
+        # LLM can override structural pre-pass
+        assert result.target_user.fields["role"].status == "aligned"
