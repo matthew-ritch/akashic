@@ -68,6 +68,10 @@ def scan(
         False, "--headed",
         help="Show the browser window on screen (disable headless mode) for debugging",
     ),
+    cli_report: bool = typer.Option(
+        False, "--cli-report",
+        help="Print the spec report to the terminal",
+    ),
     debug: bool = typer.Option(
         False, "--debug",
         help="Log all tool inputs and outputs to stderr for debugging",
@@ -79,7 +83,7 @@ def scan(
 ) -> None:
     """Scan a web app and document its product reality."""
     if resume:
-        _resume_synthesis(resume, port=port, no_report=no_report)
+        _resume_synthesis(resume, port=port, no_report=no_report, cli_report=cli_report)
         return
 
     if not url:
@@ -147,9 +151,9 @@ def scan(
     console.print(f"  [dim]Done in {elapsed:.0f}s[/dim]")
     console.print()
 
-    # Print the CLI spec output
-    from akashic.report.renderer import render_cli_output
-    render_cli_output(result, console)
+    if cli_report:
+        from akashic.report.renderer import render_cli_output
+        render_cli_output(result, console)
 
     if not no_report:
         console.print()
@@ -163,7 +167,7 @@ def scan(
         serve_report(scan_dir, port)
 
 
-def _resume_synthesis(scan_dir_path: str, port: int, no_report: bool) -> None:
+def _resume_synthesis(scan_dir_path: str, port: int, no_report: bool, cli_report: bool = False) -> None:
     """Re-run synthesis on a previously completed exploration."""
     from akashic.models import ScanMeta, SiteMap
     from akashic.config import ScanConfig
@@ -207,8 +211,9 @@ def _resume_synthesis(scan_dir_path: str, port: int, no_report: bool) -> None:
 
     result = asyncio.run(_run_synthesis_only(config, site_map, exploration_transcript, scan_dir))
 
-    from akashic.report.renderer import render_cli_output
-    render_cli_output(result, console)
+    if cli_report:
+        from akashic.report.renderer import render_cli_output
+        render_cli_output(result, console)
 
     if not no_report:
         console.print()
