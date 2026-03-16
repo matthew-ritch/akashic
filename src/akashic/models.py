@@ -156,6 +156,7 @@ class SectionDiff(BaseModel):
     """Comparison of a spec section. Keys mirror the section's fields."""
     fields: dict[str, FieldDiff] = {}
     flags: FieldDiff = FieldDiff()
+    score: int | None = None  # 0-4 alignment score (set by holistic analysis)
 
 
 class SpecDiff(BaseModel):

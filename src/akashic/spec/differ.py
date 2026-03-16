@@ -65,7 +65,25 @@ content appears ANYWHERE in the other spec under a different section or field.
 spec says NOT-X, or the spec's PRIMARY claim is absent from the entire product.
 - **For list fields** (anti_goals, feature_stack, journeys, etc.), assess whether \
 the lists are in TENSION, not just whether they cover different ground.
-- Respond with ONLY the raw JSON array. No markdown fences, no commentary.\
+- Respond with ONLY the raw JSON array. No markdown fences, no commentary.
+
+AFTER the field assessments, append exactly 6 additional entries — one per \
+section — with a numeric alignment score from 0 to 4:
+  4 = Perfect alignment — intended and implicit match in meaning and emphasis
+  3 = Aligned in intent, minor execution gap — same goals but small nuances \
+      missing or differently expressed
+  2 = Moderate drift — core intent partially preserved but notable gaps in \
+      execution or emphasis
+  1 = Significant drift — major gaps in both intent and execution; product \
+      communicates substantially different things
+  0 = Misaligned — product actively contradicts or ignores the intended spec
+
+Use this format for each section score entry:
+{{"key": "product_identity._score", "score": 3, "note": "Core positioning aligns; privacy framing differs slightly between ethics-driven (intended) and feature-driven (implicit)."}}
+
+The 6 keys must be: product_identity._score, target_user._score, \
+value_hierarchy._score, workflows._score, onboarding._score, \
+emotional_register._score.\
 """
 
 
@@ -288,6 +306,22 @@ Return a JSON array with one entry per field."""
             if status in valid_statuses:
                 fd.status = status
             fd.note = a.get("note", "")
+
+    # Apply section scores
+    section_names = ("product_identity", "target_user", "value_hierarchy",
+                     "workflows", "onboarding", "emotional_register")
+    for section_name in section_names:
+        score_key = f"{section_name}._score"
+        if score_key in analysis_map:
+            entry = analysis_map[score_key]
+            score = entry.get("score")
+            if isinstance(score, (int, float)) and 0 <= score <= 4:
+                section: SectionDiff = getattr(diff, section_name)
+                section.score = int(score)
+                # Store the score note on the flags field if present
+                note = entry.get("note", "")
+                if note and not section.flags.note:
+                    section.flags.note = note
 
     return diff
 

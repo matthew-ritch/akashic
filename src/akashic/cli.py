@@ -154,6 +154,8 @@ def scan(
     if not no_report:
         console.print()
         console.print(f"  Full report → [link=http://localhost:{port}/report]http://localhost:{port}/report[/link]")
+        if result.get("spec_diff") is not None:
+            console.print(f"  Diff report → [link=http://localhost:{port}/diff]http://localhost:{port}/diff[/link]")
         console.print(f"  Rerun with a twist → [dim]akashic scan {url} --instruction \"behave like a total noob\"[/dim]")
         console.print()
 
@@ -413,6 +415,19 @@ async def _run_scan(
 
     html = render_html_report(implicit_spec, meta, screenshot_paths=screenshot_paths)
     (scan_dir / "report.html").write_text(html)
+
+    # Render diff report if available
+    if spec_diff is not None:
+        from akashic.report.diff_renderer import render_diff_report
+        diff_html = render_diff_report(
+            spec_diff, meta,
+            intended_spec=intended_spec,
+            implicit_spec=implicit_spec,
+            screenshot_paths=screenshot_paths,
+        )
+        (scan_dir / "diff_report.html").write_text(diff_html)
+        console.print("  ├─ [dim]diff report: saved[/dim]")
+
     console.print(f"  └─ [dim]done · {len(site_map.pages)} pages · {exploration_log.total_steps} actions[/dim]")
 
     return {

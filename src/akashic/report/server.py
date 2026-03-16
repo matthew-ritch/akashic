@@ -17,6 +17,8 @@ def serve_report(scan_dir: Path, port: int = 4040) -> None:
         def do_GET(self):
             if self.path in ("/", "/report"):
                 self.path = "/report.html"
+            elif self.path == "/diff":
+                self.path = "/diff_report.html"
             return super().do_GET()
 
         def log_message(self, format, *args):
