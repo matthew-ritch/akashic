@@ -66,6 +66,14 @@ content appears ANYWHERE in the other document under a different section or fiel
 spec says NOT-X, or the spec's PRIMARY claim is absent from the entire product.
 - **For list fields** (anti_goals, feature_stack, journeys, etc.), assess whether \
 the lists are in TENSION, not just whether they cover different ground.
+- **Onboarding / demo ≠ the product.** The product reality may have been captured \
+from a fresh or demo account, so it may emphasize onboarding wizards, tutorials, \
+demo data, and trial signup flows. These are transient first-run experiences, \
+NOT the product's steady-state behavior. Do NOT penalize alignment scores \
+because the product emphasizes demos, trials, or getting-started flows that the \
+spec doesn't mention — the spec describes the core product, not the acquisition \
+funnel. Only flag genuine drift where the product's *core* value or positioning \
+contradicts the spec.
 - Respond with ONLY the raw JSON array. No markdown fences, no commentary.
 
 AFTER the field assessments, append exactly 6 additional entries — one per \
