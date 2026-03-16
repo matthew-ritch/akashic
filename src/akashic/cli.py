@@ -595,6 +595,76 @@ async def _run_diff(intended: "ImplicitSpec", implicit: "ImplicitSpec", config: 
     return spec_diff
 
 
+@app.command(name="rediff")
+def rediff_cmd(
+    scan_dir: str = typer.Argument(..., help="Path to an existing scan directory"),
+    port: int = typer.Option(4040, "--port", help="Report server port"),
+    no_report: bool = typer.Option(False, "--no-report", help="Skip starting the report server"),
+) -> None:
+    """Re-run the diff analysis on an existing scan directory.
+
+    Reads intended_spec.json and implicit_spec.json from the scan directory,
+    re-runs the holistic diff, and overwrites spec_diff.json and diff_report.html.
+    """
+    from akashic.models import ImplicitSpec, ScanMeta
+
+    scan_path = Path(scan_dir).expanduser()
+    if not scan_path.exists():
+        console.print(f"[red]Error:[/red] Scan directory not found: {scan_path}")
+        raise typer.Exit(1)
+
+    intended_file = scan_path / "intended_spec.json"
+    implicit_file = scan_path / "implicit_spec.json"
+    for f in (intended_file, implicit_file):
+        if not f.exists():
+            console.print(f"[red]Error:[/red] Missing {f.name} — was this scan run with --spec?")
+            raise typer.Exit(1)
+
+    intended = ImplicitSpec.model_validate_json(intended_file.read_text())
+    implicit = ImplicitSpec.model_validate_json(implicit_file.read_text())
+
+    meta_file = scan_path / "scan_meta.json"
+    if not meta_file.exists():
+        console.print(f"[red]Error:[/red] Missing scan_meta.json in {scan_path}")
+        raise typer.Exit(1)
+    meta = ScanMeta.model_validate_json(meta_file.read_text())
+
+    config = ScanConfig.from_env_and_args(target_url=meta.target_url)
+    if not config.llm_api_key:
+        console.print(
+            "[red]Error:[/red] AKASHIC_LLM_API_KEY not set. "
+            "Add it to your .env file or environment.",
+        )
+        raise typer.Exit(1)
+
+    console.print()
+    console.print("[bold]◈ Akashic[/bold] — Rediff")
+    console.print(f"  Scan: [dim]{scan_path}[/dim]")
+    console.print()
+
+    spec_diff = asyncio.run(_run_diff(intended, implicit, config))
+
+    (scan_path / "spec_diff.json").write_text(spec_diff.model_dump_json(indent=2))
+
+    from akashic.report.diff_renderer import render_diff_report
+    screenshots = sorted(str(p) for p in (scan_path / "screenshots").glob("*.png"))
+    diff_html = render_diff_report(
+        spec_diff, meta,
+        intended_spec=intended,
+        implicit_spec=implicit,
+        screenshot_paths=screenshots,
+    )
+    (scan_path / "diff_report.html").write_text(diff_html)
+    console.print(f"  ├─ [dim]diff report: saved[/dim]")
+
+    if not no_report:
+        console.print()
+        console.print(f"  Diff report → [link=http://localhost:{port}/diff]http://localhost:{port}/diff[/link]")
+        console.print()
+        from akashic.report.server import serve_report
+        serve_report(scan_path, port)
+
+
 @app.command(name="format-spec")
 def format_spec_cmd(
     spec_file: str = typer.Argument(..., help="Path to an existing product spec document (any format)"),
