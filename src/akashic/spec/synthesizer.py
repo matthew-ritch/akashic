@@ -92,12 +92,23 @@ the actual colors you observed — e.g. {{"green": "success/complete status", "b
 `step` (string), `will_try` (Pass/Friction/Fail), `will_notice`, `will_connect`, `will_see_progress`. \
 Only include a `reason` field for Friction or Fail ratings (1 sentence explaining what you observed). \
 Omit `reason` entirely for Pass ratings.
+  - **will_try**: Will the user attempt this action? Friction if: no obvious CTA, action requires \
+knowledge the page doesn't provide, or user has to guess what to click.
+  - **will_notice**: Will the user see the right UI element? Friction if: element is below the fold, \
+buried in a menu, competes with other prominent elements, or uses non-standard placement.
+  - **will_connect**: Will the user understand this element does what they need? Friction if: \
+label is jargon, icon is ambiguous, or the connection between action and goal isn't obvious.
+  - **will_see_progress**: After acting, will the user know it worked? Friction if: no feedback, \
+page looks the same, success state is unclear, or user lands somewhere unexpected.
+  - **Calibration**: Every real product has friction. An all-Pass walkthrough means the analysis \
+was too shallow. Look harder — signup forms, navigation choices, first-use confusion, feature \
+discoverability, jargon in labels, steps that require prior knowledge. Rate honestly.
   - IMPORTANT: Steps marked [BOT_LIMITATION] in the transcript failed due to automation tooling \
 (Playwright click timeouts, element ambiguity, etc.), NOT necessarily real user friction. \
 For these steps, do NOT rate them as Friction or Fail unless you have independent evidence \
 that a human user would also struggle. If the only evidence is the bot's click failure, rate \
 the step as Pass and omit it from the friction_map or note "bot-only" in the reason.
-- **friction_map**: A JSON object mapping step name to friction level. Example: `{{"Sign up": "zero", "Create project": "guided-only"}}`. Values: zero / acceptable / guided-only
+- **friction_map**: A JSON object mapping step name to friction level. Example: `{{"Sign up": "acceptable", "Create project": "guided-only"}}`. Values: zero / acceptable / guided-only
 - **flags**: Dead ends, confusing flows, missing affordances
 
 ### 5. Onboarding
@@ -145,8 +156,11 @@ Return a JSON object with this exact structure (fill all fields):
   }},
   "workflows": {{
     "journeys": [{{"name": "...", "steps": ["..."], "success_state": "..."}}],
-    "cog_walkthrough": [{{"step": "...", "will_try": "Pass", "will_notice": "Pass", "will_connect": "Pass", "will_see_progress": "Pass"}}],
-    "friction_map": {{"step name": "zero"}},
+    "cog_walkthrough": [
+      {{"step": "Visit homepage", "will_try": "Pass", "will_notice": "Pass", "will_connect": "Pass", "will_see_progress": "Pass"}},
+      {{"step": "Find pricing", "will_try": "Friction", "will_notice": "Pass", "will_connect": "Pass", "will_see_progress": "Pass", "reason": "Pricing link is in footer only, not in main navigation"}}
+    ],
+    "friction_map": {{"Visit homepage": "zero", "Find pricing": "acceptable"}},
     "flags": ["⚠ ..."]
   }},
   "onboarding": {{
