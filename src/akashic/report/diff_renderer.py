@@ -288,19 +288,16 @@ def render_diff_report(
 
         fields_html = ""
         for fname, fd in section.fields.items():
-            if fd.status in ("skipped", "both_empty"):
+            if fd.status in ("skipped", "both_empty") or fname == "flags":
                 continue
             fields_html += _render_field(fname, fd, i_sources, m_sources, i_thumbs, m_thumbs)
-
-        # flags
-        if section.flags and (section.flags.intended or section.flags.implicit):
-            fields_html += _render_field("flags", section.flags, i_sources, m_sources, i_thumbs, m_thumbs)
 
         scls = _score_color_cls(s)
         sections_html += f'''<section class="sec" id="{key}">
   <div class="sec-head" data-section="{key}">
     <span class="sec-score {scls}">{score_str}<span class="sec-score-denom">/4</span></span>
     <span class="sec-title">{_esc(label)}</span>
+    <span class="toggle-icon">+</span>
   </div>
   <div class="sec-body">{fields_html}</div>
 </section>
@@ -385,6 +382,7 @@ def _render_field(
 
     html = f'<div class="fd" data-status="{_esc(fd.status)}">'
     html += f'<div class="fd-head">'
+    html += f'<span class="toggle-icon">+</span>'
     html += f'<span class="fd-label">{_esc(_field_label(name))}</span>'
     html += f'<span class="fd-st fd-st-{status_cls}">{_esc(status)}</span>'
     html += '</div>'
@@ -459,21 +457,63 @@ _TEMPLATE = """\
   }}
 
   /* ── score colors (dark-tinted, close to black) ── */
-  .clr-4 {{ color: #1a4d2e; }}
-  .clr-3 {{ color: #2d5a3d; }}
-  .clr-2 {{ color: #5a4a2d; }}
-  .clr-1 {{ color: #5a2d2d; }}
-  .clr-0 {{ color: #4a1a1a; }}
+  .clr-4 {{ color: #2a7a42; }}
+  .clr-3 {{ color: #2a7a42; }}
+  .clr-2 {{ color: #8a6d2a; }}
+  .clr-1 {{ color: #a33; }}
+  .clr-0 {{ color: #a33; }}
+
+  /* ── score row (premise + score) ── */
+  .score-row {{
+    display: flex;
+    align-items: center;
+    gap: 0;
+    margin-bottom: 0.25rem;
+  }}
+  .score-block {{
+    display: flex;
+    flex-direction: column;
+  }}
 
   /* ── premise ── */
   .premise {{
-    font-size: 15px;
-    line-height: 1.65;
-    opacity: 0.55;
-    max-width: 600px;
-    margin-bottom: 2.5rem;
+    display: flex;
+    align-items: center;
+    gap: 0;
+    font-size: 14px;
+    margin-bottom: 2rem;
   }}
-  .premise strong {{ opacity: 1; font-weight: 500; }}
+  .premise-inputs {{
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 1.2rem;
+    padding-right: 14px;
+  }}
+  .premise-inputs::after {{
+    content: '';
+    position: absolute;
+    right: 0;
+    top: 0.5em;
+    bottom: 0.5em;
+    width: 10px;
+    border: 1px solid rgba(0,0,0,0.25);
+    border-left: none;
+    border-radius: 0 4px 4px 0;
+  }}
+  .premise-label {{
+    color: rgba(0,0,0,0.55);
+    font-weight: 500;
+    line-height: 1;
+  }}
+  .premise-bracket {{ display: none; }}
+  .premise-arrow {{
+    width: 24px;
+    height: 1px;
+    background: rgba(0,0,0,0.25);
+    flex-shrink: 0;
+  }}
 
   /* ── headline ── */
   .headline {{
@@ -520,7 +560,7 @@ _TEMPLATE = """\
   .overall-sub {{
     font-size: 14px;
     opacity: 0.35;
-    margin-bottom: 3rem;
+    margin-bottom: 0;
   }}
 
   /* ── sections ── */
@@ -550,6 +590,20 @@ _TEMPLATE = """\
   .sec-title {{
     font-size: 16px;
     font-weight: 500;
+  }}
+  .toggle-icon {{
+    font-size: 14px;
+    font-weight: 400;
+    color: rgba(0,0,0,0.3);
+    line-height: 1;
+    width: 1em;
+    text-align: center;
+    flex-shrink: 0;
+    transition: color 0.1s;
+  }}
+  .sec-head .toggle-icon {{
+    font-size: 16px;
+    margin-left: 0.25rem;
   }}
   .sec-body {{
     display: none;
@@ -835,15 +889,25 @@ _TEMPLATE = """\
 <body>
 
 <div class="hdr">
-  <p class="hdr-brand">Akashic</p>
+  <p class="hdr-brand">◈ Akashic</p>
   <h1>{target_host}</h1>
   <p>{timestamp}</p>
 </div>
 
-<p class="premise">We navigated <strong>{target_host}</strong> the way a new user would &mdash; blind, no context, just clicking around. Then we compared what the product actually communicates against its spec. Below is where reality matches the plan, and where it has drifted.</p>
-
-<div class="overall {overall_cls}">{overall_score}<span style="font-size:24px;opacity:0.25"> / 4</span></div>
-<p class="overall-sub">overall alignment</p>
+<div class="score-row">
+  <div class="premise">
+    <div class="premise-inputs">
+      <span class="premise-label">Specification</span>
+      <span class="premise-label">Reality</span>
+    </div>
+    <div class="premise-bracket"></div>
+    <div class="premise-arrow"></div>
+  </div>
+  <div class="score-block">
+    <div class="overall {overall_cls}">{overall_score}<span style="font-size:24px;opacity:0.25"> / 4</span></div>
+    <p class="overall-sub">overall alignment</p>
+  </div>
+</div>
 {headline}
 
 {tldr}
@@ -860,13 +924,19 @@ _TEMPLATE = """\
   // Section toggle
   document.querySelectorAll('.sec-head').forEach(function(h) {{
     h.addEventListener('click', function() {{
-      h.closest('.sec').classList.toggle('open');
+      var sec = h.closest('.sec');
+      sec.classList.toggle('open');
+      var icon = h.querySelector('.toggle-icon');
+      if (icon) icon.textContent = sec.classList.contains('open') ? '\u2212' : '+';
     }});
   }});
   // Field toggle
   document.querySelectorAll('.fd-head').forEach(function(h) {{
     h.addEventListener('click', function() {{
-      h.closest('.fd').classList.toggle('open');
+      var fd = h.closest('.fd');
+      fd.classList.toggle('open');
+      var icon = h.querySelector('.toggle-icon');
+      if (icon) icon.textContent = fd.classList.contains('open') ? '\u2212' : '+';
     }});
   }});
   // Citation popovers

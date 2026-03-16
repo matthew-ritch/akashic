@@ -43,15 +43,14 @@ something that conflicts with the specification
 the specification anywhere (new information)
   - "missing_implicit" — the specification expects something the product \
 truly fails to communicate anywhere
-- **note**: 1-2 sentences explaining your assessment. Reference actual content. \
-IMPORTANT: Use the terms "the spec" and "the product" (never "intended" or \
-"implicit") so your notes are readable by anyone.
+- **note**: 15 words MAX. One sharp phrase explaining the key difference. \
+Use "spec" and "product" (never "intended" or "implicit").
 
 Return a JSON array. Example:
 ```
 [
-  {{"key": "product_identity.jtbd", "status": "aligned", "note": "Both describe minimizing analytics complexity; the spec says 'without compromising privacy,' the product says 'while maximizing privacy compliance' — same idea, different framing."}},
-  {{"key": "target_user.work_context", "status": "minor_drift", "note": "The spec describes the audience by org type (indie devs, small teams) while the product describes by need (privacy-compliant analytics). Same people, but the product doesn't surface the org-type framing."}}
+  {{"key": "product_identity.jtbd", "status": "aligned", "note": "Same privacy goal; spec says 'complexity,' product says 'time.'"}},
+  {{"key": "target_user.work_context", "status": "minor_drift", "note": "Spec uses org types; product uses needs instead."}}
 ]
 ```
 
@@ -81,7 +80,7 @@ section — with a numeric alignment score from 0 to 4:
   0 = Misaligned — product actively contradicts or ignores the specification
 
 Use this format for each section score entry:
-{{"key": "product_identity._score", "score": 3, "note": "Core positioning aligns; privacy framing differs slightly between ethics-driven (spec) and feature-driven (product)."}}
+{{"key": "product_identity._score", "score": 3, "note": "Core positioning aligns; spec is ethics-driven, product is feature-driven."}}
 
 The 6 keys must be: product_identity._score, target_user._score, \
 value_hierarchy._score, workflows._score, onboarding._score, \
@@ -89,16 +88,17 @@ emotional_register._score.
 
 FINALLY, append two more entries:
 
-1. A **headline** — one sentence that interprets the overall alignment for \
-a product leader. Don't just restate the score; surface the most interesting \
-tension or insight. Example: "Plausible ships what it promises, but leads \
-with privacy where the spec leads with simplicity."
+1. A **headline** — 15 words MAX. One punchy sentence that interprets the \
+overall alignment. Don't restate the score; surface the most interesting \
+tension or insight. Example: "Ships what it promises, but leads with privacy \
+over simplicity."
 Format: {{"key": "_headline", "text": "..."}}
 
-2. A **tldr** — 3 to 5 bullet points summarizing the most notable findings, \
-tensions, or gaps. Each bullet should be one concise sentence a product \
-leader can scan in seconds. Focus on the "so what" — what's interesting, \
-surprising, or actionable.
+2. A **tldr** — 3 to 5 bullet points. Each bullet is 10 words MAX. \
+Summarize the most notable findings, tensions, or gaps. Focus on the \
+"so what" — what's interesting, surprising, or actionable. \
+Example bullets: "Spec says simplicity; product leads with privacy." or \
+"Onboarding flow not mentioned in spec at all."
 Format: {{"key": "_tldr", "items": ["...", "...", "..."]}}\
 """
 
