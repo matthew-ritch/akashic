@@ -7,6 +7,7 @@ __pycache__/
 dist/
 *.md 
 !readme.md
+!test_pairs/*.md
 .DS_Store
 .coverage
 *.json

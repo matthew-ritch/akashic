@@ -1,0 +1,6 @@
+akashic scan https://plausible.io/plausible.io --spec ./test_pairs/plausible_spec.md
+akashic scan https://excalidraw.com --spec ./test_pairs/excalidraw_spec.md
+akashic scan https://hoppscotch.io --spec ./test_pairs/hoppscotch_spec.md
+akashic scan https://linear.app --spec ./test_pairs/linear_spec.md
+akashic scan https://basecamp.com --spec ./test_pairs/basecamp_spec.md
+akashic scan https://figma.com --spec ./test_pairs/figma_spec.md
