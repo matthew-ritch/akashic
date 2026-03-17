@@ -7,6 +7,11 @@ Akashic aligns your product and engineering organizations.
 - Run an automated cognitive walkthrough of your product
 - Diff that against your spec to see misalignments
 
+For some samples, check out: 
+- https://matthewritch.com/akashic/linear
+- https://matthewritch.com/akashic/plausible
+- https://matthewritch.com/akashic/basecamp
+
 ## Requirements
 
 - Docker
